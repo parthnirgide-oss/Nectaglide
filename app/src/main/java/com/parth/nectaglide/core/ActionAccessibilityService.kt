@@ -19,14 +19,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
-/**
- * Core Android Accessibility hook providing:
- *  - Set-of-Mark clickable UI tree extraction
- *  - Gesture dispatch (tap, swipe) & text input (ACTION_SET_TEXT + clipboard paste fallback)
- *  - Foreground package tracking for App Blocklist protection
- *  - User tap detection for Learn / Guide Mode auto-advance
- *  - Hardware Emergency Kill: double-press Volume Down within 600ms
- */
 class ActionAccessibilityService : AccessibilityService() {
 
     companion object {
@@ -101,7 +93,6 @@ class ActionAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    /** Extracts visible interactive nodes for Set-of-Mark numbering. */
     fun captureUiNodes(screenWidth: Int, screenHeight: Int): List<UiElementNode> {
         val root = rootInActiveWindow ?: return emptyList()
         val result = mutableListOf<UiElementNode>()
@@ -144,8 +135,7 @@ class ActionAccessibilityService : AccessibilityService() {
             }
 
             for (i in 0 until node.childCount) {
-                val child = node.getChild(i)
-                traverse(child, depth + 1)
+                traverse(node.getChild(i), depth + 1)
             }
         }
 
@@ -178,13 +168,13 @@ class ActionAccessibilityService : AccessibilityService() {
         y1: Float,
         x2: Float,
         y2: Float,
-        durationMs: Long = 380L
+        durationMs: Long = 480L
     ): Boolean = suspendCancellableCoroutine { cont ->
         val path = Path().apply {
             moveTo(x1.coerceAtLeast(1f), y1.coerceAtLeast(1f))
             lineTo(x2.coerceAtLeast(1f), y2.coerceAtLeast(1f))
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(120L, 1200L))
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(150L, 1200L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
         val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
@@ -200,7 +190,6 @@ class ActionAccessibilityService : AccessibilityService() {
         if (!dispatched && cont.isActive) cont.resume(false)
     }
 
-    /** Types into the focused/editable input field with clipboard paste fallback. */
     fun performTypeText(text: String): Boolean {
         val root = rootInActiveWindow ?: return false
         val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFirstEditable(root) ?: return false
@@ -212,7 +201,6 @@ class ActionAccessibilityService : AccessibilityService() {
             return true
         }
 
-        // Fallback: copy to clipboard and dispatch ACTION_PASTE
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("nectaglide_input", text))
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
