@@ -33,12 +33,6 @@ import org.json.JSONObject
 import java.util.Locale
 import kotlin.coroutines.resume
 
-/**
- * Central orchestrator for all 3 modes:
- *  1) ONE_TIME: autonomous step loop with fancy cursor, SoM boxes, stuck-loop fallback & TTS.
- *  2) SKYDIVE_LIVE: continuous Gemini Live audio+screen WebSocket with visible cursor tool calls.
- *  3) LEARN_GUIDE: pulsing halo + arrow + tooltip waiting for the user's own tap each step.
- */
 class AgentEngine private constructor(private val appContext: Context) {
 
     companion object {
@@ -84,14 +78,12 @@ class AgentEngine private constructor(private val appContext: Context) {
     init {
         initTts()
 
-        // Wire Volume-Down double-press hardware emergency kill
         ActionAccessibilityService.onEmergencyStopRequested = {
             if (_uiState.value.runState != AgentRunState.IDLE) {
                 emergencyStop("Volume-Down double-press kill switch")
             }
         }
 
-        // Wire real-time App Blocklist auto-pause
         ActionAccessibilityService.onForegroundPackageChanged = { pkg ->
             if (_uiState.value.runState == AgentRunState.RUNNING && isPackageBlocked(pkg)) {
                 pauseForBlockedApp(pkg)
@@ -121,6 +113,9 @@ class AgentEngine private constructor(private val appContext: Context) {
         cursorOverlay.cursorStyle = prefs.getCursorStyle()
         cursorOverlay.trailEnabled = prefs.isCursorTrailEnabled()
     }
+
+    private fun normToPxX(v: Int?, sw: Int): Float = ((v ?: 500).coerceIn(0, 1000) * sw) / 1000f
+    private fun normToPxY(v: Int?, sh: Int): Float = ((v ?: 500).coerceIn(0, 1000) * sh) / 1000f
 
     private fun isPackageBlocked(pkg: String): Boolean {
         if (pkg.isBlank() || pkg == appContext.packageName) return false
@@ -170,7 +165,6 @@ class AgentEngine private constructor(private val appContext: Context) {
                 var lastHash: Long? = null
                 var unchangedCount = 0
 
-                // Brief pause so user can return to home/target app if triggered from NectaGlide
                 delay(850L)
 
                 for (step in 1..25) {
@@ -373,7 +367,6 @@ class AgentEngine private constructor(private val appContext: Context) {
             return
         }
 
-        // Screen-change-aware Live frame streamer (saves TPM when screen is idle)
         liveFrameJob = scope.launch(Dispatchers.Default) {
             var lastHash: Long? = null
             var ticksSinceSend = 0
@@ -403,7 +396,9 @@ class AgentEngine private constructor(private val appContext: Context) {
                         latestNodes = nodes
                         val jpeg = cap.encodeSetOfMarkJpeg(bmp, nodes, quality = 65)
                         val compactHint = nodes.take(35).joinToString("\n") {
-                            "[${it.id}] ${it.label} (${it.centerX},${it.centerY})"
+                            val nx = ((it.centerX * 1000f) / sw).toInt().coerceIn(0, 1000)
+                            val ny = ((it.centerY * 1000f) / sh).toInt().coerceIn(0, 1000)
+                            "[${it.id}] ${it.label} ($nx,$ny)"
                         }
                         client.sendScreenFrame(jpeg, compactHint)
                     }
@@ -566,8 +561,8 @@ class AgentEngine private constructor(private val appContext: Context) {
                     }
 
                     val targetNode = action.nodeId?.let { id -> nodes.firstOrNull { it.id == id } }
-                    val gx = (targetNode?.centerX ?: action.x ?: (sw / 2)).toFloat()
-                    val gy = (targetNode?.centerY ?: action.y ?: (sh / 2)).toFloat()
+                    val gx = targetNode?.centerX?.toFloat() ?: normToPxX(action.x, sw)
+                    val gy = targetNode?.centerY?.toFloat() ?: normToPxY(action.y, sh)
                     val tip = action.reason.ifBlank { targetNode?.label ?: "Tap highlighted area" }
 
                     cursorOverlay.showGuideTarget(gx, gy, tip)
@@ -582,7 +577,6 @@ class AgentEngine private constructor(private val appContext: Context) {
                     }
                     logger.log(AgentMode.LEARN_GUIDE.label, model.id, "Guided step $step", tip)
 
-                    // Wait for user to tap or change the screen before computing the next guide step
                     val tapBaseline = ActionAccessibilityService.userTapCounter.get()
                     var waitedMs = 0L
                     while (isActive && waitedMs < 45_000L) {
@@ -593,7 +587,7 @@ class AgentEngine private constructor(private val appContext: Context) {
                             continue
                         }
                         if (ActionAccessibilityService.userTapCounter.get() > tapBaseline) {
-                            delay(700L) // Let UI settle after user tap
+                            delay(700L)
                             break
                         }
                         val checkBmp = capture.captureLatestBitmap()
@@ -635,26 +629,26 @@ class AgentEngine private constructor(private val appContext: Context) {
         return when (action.type) {
             "tap_node" -> {
                 val node = action.nodeId?.let { id -> nodes.firstOrNull { it.id == id } }
-                val x = (node?.centerX ?: action.x ?: (sw / 2)).toFloat()
-                val y = (node?.centerY ?: action.y ?: (sh / 2)).toFloat()
+                val x = node?.centerX?.toFloat() ?: normToPxX(action.x, sw)
+                val y = node?.centerY?.toFloat() ?: normToPxY(action.y, sh)
                 cursorOverlay.glideAndClick(x, y, badge) {
                     scope.launch { access.performTap(x, y) }
                 }
                 "Tapped [${action.nodeId}] ${node?.label.orEmpty()} at (${x.toInt()},${y.toInt()})"
             }
             "tap_xy" -> {
-                val x = (action.x ?: (sw / 2)).toFloat()
-                val y = (action.y ?: (sh / 2)).toFloat()
+                val x = normToPxX(action.x, sw)
+                val y = normToPxY(action.y, sh)
                 cursorOverlay.glideAndClick(x, y, badge) {
                     scope.launch { access.performTap(x, y) }
                 }
                 "Tapped (${x.toInt()},${y.toInt()})"
             }
             "swipe" -> {
-                val x1 = (action.x ?: (sw / 2)).toFloat()
-                val y1 = (action.y ?: (sh * 0.72f)).toFloat()
-                val x2 = (action.x2 ?: (sw / 2)).toFloat()
-                val y2 = (action.y2 ?: (sh * 0.28f)).toFloat()
+                val x1 = normToPxX(action.x, sw)
+                val y1 = normToPxY(action.y, sh)
+                val x2 = normToPxX(action.x2, sw)
+                val y2 = normToPxY(action.y2, sh)
                 cursorOverlay.glideSwipe(x1, y1, x2, y2, badge) {
                     scope.launch { access.performSwipe(x1, y1, x2, y2) }
                 }
