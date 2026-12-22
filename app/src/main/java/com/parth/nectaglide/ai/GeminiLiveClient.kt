@@ -85,9 +85,8 @@ class GeminiLiveClient(
         setupComplete.set(false)
         quota.recordRequest(model.id)
 
-        val wsUrl =
-            "wss://[generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey](https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey)"
-        val req = Request.Builder().url(wsUrl).build()
+                val wsUrl =  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
+ val req = Request.Builder().url(wsUrl).build()
 
         webSocket = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
