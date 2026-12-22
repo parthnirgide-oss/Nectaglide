@@ -40,7 +40,6 @@ class GeminiClient(
 
         for (modelId in testModels) {
             try {
-                // Note: omit deprecated temperature/top_p/top_k for Gemini 3.5+ compatibility
                 val payload = JSONObject().apply {
                     put("contents", JSONArray().apply {
                         put(JSONObject().apply {
@@ -62,7 +61,7 @@ class GeminiClient(
                     if (resp.isSuccessful) {
                         return@withContext Result.success("Key valid! Active model: $modelId")
                     } else {
-                        lastError = "HTTP ${resp.code}:${extractApiError(body)}"
+                        lastError = "HTTP ${resp.code}: ${extractApiError(body)}"
                         if (resp.code == 400 || resp.code == 401 || resp.code == 403) {
                             return@withContext Result.failure(RuntimeException(lastError))
                         }
@@ -93,7 +92,6 @@ class GeminiClient(
         val triedIds = mutableSetOf<String>()
         var lastErr = "All models failed"
 
-        // Up to 4 automatic fallback hops across free models
         repeat(4) { attempt ->
             val model = router.pickRestModel(
                 preferStronger = stuckAttempt && attempt == 0,
@@ -130,14 +128,14 @@ class GeminiClient(
                         return@withContext Result.success(model to action)
                     } else {
                         router.onHttpResult(model.id, resp.code, bodyStr)
-                        lastErr = "${model.displayName} (HTTP ${resp.code}):${extractApiError(bodyStr)}"
+                        lastErr = "${model.displayName} (HTTP ${resp.code}): ${extractApiError(bodyStr)}"
                         if (resp.code == 401) {
                             return@withContext Result.failure(RuntimeException(lastErr))
                         }
                     }
                 }
             } catch (e: Exception) {
-                lastErr = "${model.displayName}:${e.message}"
+                lastErr = "${model.displayName}: ${e.message}"
             }
         }
 
@@ -163,42 +161,42 @@ class GeminiClient(
         }
 
         val systemText = """
-            You are NectaGlide, an Android GUI agent. Screen size: ${screenWidth}x${screenHeight}.$modeNote
-            The screenshot has Set-of-Mark numbered boxes [1], [2], [3]... matching the clickable elements list below.
-            Prefer 'tap_node' with the exact nodeId whenever a matching numbered element exists; use 'tap_xy' only if no box covers the target.
-            Set "sensitive": true whenever the action sends a message/email, pays money, purchases, deletes data, or posts publicly.
-            Return ONLY valid JSON with this exact schema (no markdown fences, no extra prose):
+            You are NectaGlide, an expert Android GUI agent.
+            $modeNote
+            CRITICAL COORDINATE RULE:
+            - ALWAYS return x, y, x2, y2 normalized between 0 and 1000 (0,0 = top-left of screen; 1000,1000 = bottom-right).
+            - For buttons with Set-of-Mark boxes [1], [2], [3]..., prefer 'tap_node' with the exact nodeId.
+            - For games, chess boards (like Duolingo Chess), or canvas apps without boxes, use 'tap_xy' or 'swipe' with precise normalized 0..1000 coordinates.
+            - For chess moves: either drag with 'swipe' from piece center (x,y) to destination square center (x2,y2), OR tap the piece then tap the target square.
+            Set "sensitive": true only when sending a message/email, paying money, purchasing, deleting data, or posting publicly.
+            Return ONLY valid JSON (no markdown fences, no extra prose):
             {
               "type": "tap_node" | "tap_xy" | "swipe" | "type_text" | "back" | "home" | "recents" | "wait" | "done" | "ask_user",
               "nodeId": number or null,
-              "x": number or null,
-              "y": number or null,
-              "x2": number or null,
-              "y2": number or null,
+              "x": number (0-1000) or null,
+              "y": number (0-1000) or null,
+              "x2": number (0-1000) or null,
+              "y2": number (0-1000) or null,
               "text": string or null,
               "reason": "short 3-8 word explanation shown on cursor badge",
               "sensitive": boolean
             }
         """.trimIndent()
 
-        // Keep UI tree compact to save TPM (especially for 16K TPM Gemma models)
         val maxNodes = if (isGemma) 35 else 65
         val nodeSummary = buildString {
             nodes.take(maxNodes).forEach { n ->
+                val nx = ((n.centerX * 1000f) / screenWidth).toInt().coerceIn(0, 1000)
+                val ny = ((n.centerY * 1000f) / screenHeight).toInt().coerceIn(0, 1000)
                 val flags = buildString {
                     if (n.editable) append(" EDIT")
                     if (n.clickable) append(" CLK")
                 }
-                append("[${n.id}] \"${n.label}\"$flags (${n.centerX},${n.centerY})\n")
+                append("[${n.id}] \"${n.label}\"$flags ($nx,$ny)\n")
             }
         }
 
-        val historyText = if (history.isEmpty()) {
-            "None yet."
-        } else {
-            history.takeLast(6).joinToString("\n")
-        }
-
+        val historyText = if (history.isEmpty()) "None yet." else history.takeLast(6).joinToString("\n")
         val stuckWarning = if (stuckAttempt) {
             "\nWARNING: The screen did NOT change after the last action! Try a different element, scroll/swipe, or press back."
         } else ""
@@ -208,7 +206,7 @@ class GeminiClient(
             RECENT STEPS:
             $historyText$stuckWarning
             
-            UI ELEMENTS:
+            UI ELEMENTS (normalized 0..1000):
             $nodeSummary
             
             Decide the single next JSON action.
@@ -230,12 +228,10 @@ class GeminiClient(
                 put("systemInstruction", JSONObject().apply {
                     put("parts", JSONArray().put(JSONObject().put("text", systemText)))
                 })
-                // Omit deprecated temperature/top_p/top_k for Gemini 3.5+ and Gemini 4
                 put("generationConfig", JSONObject().apply {
                     put("responseMimeType", "application/json")
                 })
             } else {
-                // Embed system rules in user prompt for Gemma compatibility
                 parts.put(JSONObject().put("text", "\nRULES:\n$systemText"))
             }
             put("contents", JSONArray().apply {
@@ -256,7 +252,7 @@ class GeminiClient(
         val sb = StringBuilder()
         for (i in 0 until parts.length()) {
             val part = parts.getJSONObject(i)
-            if (part.has("text")) sb.append(part.getString("text"))
+            if (part.has("text")) sb.append(part.getString(i.let { "text" }))
         }
         return sb.toString()
     }
