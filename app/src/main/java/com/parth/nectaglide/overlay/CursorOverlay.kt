@@ -10,18 +10,18 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import com.parth.nectaglide.data.CursorStyle
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.sin
 
 /**
@@ -58,6 +58,10 @@ class CursorOverlay(private val context: Context) {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
             }
             runCatching {
                 wm.addView(view, params)
@@ -77,7 +81,7 @@ class CursorOverlay(private val context: Context) {
         }
     }
 
-    /** Smoothly glides cursor to (x, y), flashes a click ripple, and invokes [onAtTarget]. */
+    /** Smoothly glides cursor to (targetX, targetY), flashes a click ripple, and invokes [onAtTarget]. */
     suspend fun glideAndClick(
         targetX: Float,
         targetY: Float,
@@ -130,7 +134,7 @@ class CursorOverlay(private val context: Context) {
                 view.animateMoveTo(x1, y1, badge, 260L) {
                     view.triggerClickRipple()
                     onStartSwipe()
-                    view.animateMoveTo(x2, y2, badge, 420L) {
+                    view.animateMoveTo(x2, y2, badge, 460L) {
                         if (cont.isActive) cont.resume(Unit)
                     }
                 }
@@ -166,6 +170,7 @@ class CursorOverlay(private val context: Context) {
         private var badgeText = ""
 
         private val trailPoints = ArrayDeque<Pair<Float, Float>>(18)
+        private val winLoc = IntArray(2)
 
         private var rippleProgress = 0f
         private var rippleActive = false
@@ -233,6 +238,9 @@ class CursorOverlay(private val context: Context) {
         private val innerPath = Path()
         private val badgeRect = RectF()
 
+        private fun toLocalX(rawX: Float): Float = rawX - winLoc[0]
+        private fun toLocalY(rawY: Float): Float = rawY - winLoc[1]
+
         fun setBadge(text: String) {
             badgeText = text.take(36)
             invalidate()
@@ -252,7 +260,6 @@ class CursorOverlay(private val context: Context) {
 
             val sx = curX
             val sy = curY
-            // Subtle curved trajectory so motion feels alive instead of robotic
             val midX = (sx + tx) / 2f + (ty - sy) * 0.08f
             val midY = (sy + ty) / 2f - (tx - sx) * 0.08f
 
@@ -341,13 +348,17 @@ class CursorOverlay(private val context: Context) {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            getLocationOnScreen(winLoc)
 
             if (guideActive) {
-                drawGuideOverlay(canvas)
+                drawGuideOverlay(canvas, toLocalX(guideX), toLocalY(guideY))
                 return
             }
 
             if (!cursorVisible) return
+
+            val lx = toLocalX(curX)
+            val ly = toLocalY(curY)
 
             // 1. Glowing motion trail
             if (trailEnabled && trailPoints.size > 1) {
@@ -358,44 +369,48 @@ class CursorOverlay(private val context: Context) {
                     val p1 = trailPoints[i]
                     purpleStroke.alpha = (ratio * 185).toInt()
                     purpleStroke.strokeWidth = 3f + ratio * 11f
-                    canvas.drawLine(p0.first, p0.second, p1.first, p1.second, purpleStroke)
+                    canvas.drawLine(
+                        toLocalX(p0.first),
+                        toLocalY(p0.second),
+                        toLocalX(p1.first),
+                        toLocalY(p1.second),
+                        purpleStroke
+                    )
                 }
             }
 
-            // 2. Click shockwave ripple
+            // 2. Click shockwave ripple centered strictly on tap coordinate (lx, ly)
             if (rippleActive) {
                 val radius1 = 18f + rippleProgress * 92f
                 val alpha1 = ((1f - rippleProgress) * 240).toInt().coerceIn(0, 255)
                 ripplePaint.color = Color.parseColor("#00F0FF")
                 ripplePaint.alpha = alpha1
                 ripplePaint.strokeWidth = 7f * (1f - rippleProgress * 0.5f)
-                canvas.drawCircle(curX, curY, radius1, ripplePaint)
+                canvas.drawCircle(lx, ly, radius1, ripplePaint)
 
                 val radius2 = 10f + rippleProgress * 56f
                 ripplePaint.color = Color.parseColor("#A855F7")
                 ripplePaint.alpha = alpha1
-                canvas.drawCircle(curX, curY, radius2, ripplePaint)
+                canvas.drawCircle(lx, ly, radius2, ripplePaint)
             }
 
-            // 3. Fancy Cursor graphic (selected style)
+            // 3. Fancy Cursor graphic (tip locked at exact lx, ly)
             when (cursorStyle) {
-                CursorStyle.CYBER_NEON -> drawCyberNeonBlade(canvas, curX, curY)
-                CursorStyle.STEALTH_DOT -> drawStealthDot(canvas, curX, curY)
-                CursorStyle.CROSSHAIR -> drawTacticalCrosshair(canvas, curX, curY)
+                CursorStyle.CYBER_NEON -> drawCyberNeonBlade(canvas, lx, ly)
+                CursorStyle.STEALTH_DOT -> drawStealthDot(canvas, lx, ly)
+                CursorStyle.CROSSHAIR -> drawTacticalCrosshair(canvas, lx, ly)
             }
 
             // 4. Floating action tag next to cursor
             if (badgeText.isNotBlank()) {
-                drawTooltipBubble(canvas, curX + 46f, curY + 58f, badgeText)
+                drawTooltipBubble(canvas, lx + 46f, ly + 58f, badgeText)
             }
         }
 
         private fun drawCyberNeonBlade(canvas: Canvas, x: Float, y: Float) {
-            // Outer neon aura
             glowPaint.color = Color.parseColor("#5500F0FF")
-            canvas.drawCircle(x + 12f, y + 18f, 34f, glowPaint)
+            canvas.drawCircle(x, y, 22f, glowPaint)
 
-            // Sharp angular "khatarnak" cyber blade cursor
             cursorPath.reset()
             cursorPath.moveTo(x, y)
             cursorPath.lineTo(x + 56f, y + 32f)
@@ -409,7 +424,6 @@ class CursorOverlay(private val context: Context) {
             glowPaint.color = Color.parseColor("#00F0FF")
             canvas.drawPath(cursorPath, glowPaint)
 
-            // Crisp white inner blade core
             innerPath.reset()
             innerPath.moveTo(x + 5f, y + 7f)
             innerPath.lineTo(x + 41f, y + 29f)
@@ -446,38 +460,35 @@ class CursorOverlay(private val context: Context) {
             canvas.drawCircle(x, y, 6f, glowPaint)
         }
 
-        private fun drawGuideOverlay(canvas: Canvas) {
-            // Pulsing outer ring
+        private fun drawGuideOverlay(canvas: Canvas, gx: Float, gy: Float) {
             val outerR = 46f + guidePulse * 68f
             guideStrokePaint.alpha = ((1f - guidePulse) * 240).toInt().coerceIn(0, 255)
             guideStrokePaint.strokeWidth = 7f
-            canvas.drawCircle(guideX, guideY, outerR, guideStrokePaint)
+            canvas.drawCircle(gx, gy, outerR, guideStrokePaint)
 
-            // Steady target halo
-            canvas.drawCircle(guideX, guideY, 44f, guideFillPaint)
+            canvas.drawCircle(gx, gy, 44f, guideFillPaint)
             guideStrokePaint.alpha = 255
             guideStrokePaint.strokeWidth = 6f
-            canvas.drawCircle(guideX, guideY, 44f, guideStrokePaint)
+            canvas.drawCircle(gx, gy, 44f, guideStrokePaint)
 
-            // Animated bouncing arrow pointing right at the halo
             val bounce = (sin(guidePulse * 2.0 * PI) * 14.0).toFloat()
-            val arrowTipY = guideY - 56f - bounce
+            val arrowTipY = gy - 56f - bounce
             val arrowPath = Path().apply {
-                moveTo(guideX, arrowTipY)
-                lineTo(guideX - 24f, arrowTipY - 34f)
-                lineTo(guideX - 9f, arrowTipY - 34f)
-                lineTo(guideX - 9f, arrowTipY - 72f)
-                lineTo(guideX + 9f, arrowTipY - 72f)
-                lineTo(guideX + 9f, arrowTipY - 34f)
-                lineTo(guideX + 24f, arrowTipY - 34f)
+                moveTo(gx, arrowTipY)
+                lineTo(gx - 24f, arrowTipY - 34f)
+                lineTo(gx - 9f, arrowTipY - 34f)
+                lineTo(gx - 9f, arrowTipY - 72f)
+                lineTo(gx + 9f, arrowTipY - 72f)
+                lineTo(gx + 9f, arrowTipY - 34f)
+                lineTo(gx + 24f, arrowTipY - 34f)
                 close()
             }
             glowPaint.color = Color.parseColor("#00F0FF")
             canvas.drawPath(arrowPath, glowPaint)
 
             if (guideTooltip.isNotBlank()) {
-                val bubbleY = if (guideY > height * 0.25f) guideY - 190f else guideY + 86f
-                drawTooltipBubble(canvas, guideX, bubbleY, "TAP HERE: $guideTooltip", centered = true)
+                val bubbleY = if (gy > height * 0.25f) gy - 190f else gy + 86f
+                drawTooltipBubble(canvas, gx, bubbleY, "TAP HERE: $guideTooltip", centered = true)
             }
         }
 
