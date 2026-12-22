@@ -25,12 +25,13 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Skydive-style continuous bidirectional audio + screen + tool-calling WebSocket client
- * using Google's BidiGenerateContent Live API (gemini-4-live / gemini-3.8-live / gemini-3-flash-live).
+ * using a dedicated queued AudioTrack buffer so speech never cuts off after 1-2 words.
  */
 class GeminiLiveClient(
     private val router: ModelRouter,
@@ -58,6 +59,8 @@ class GeminiLiveClient(
     private var audioRecord: AudioRecord? = null
     private var echoCanceler: AcousticEchoCanceler? = null
     private var audioTrack: AudioTrack? = null
+    private val audioQueue = LinkedBlockingQueue<ByteArray>()
+    private var audioPlayJob: Job? = null
     private var micJob: Job? = null
 
     private val running = AtomicBoolean(false)
@@ -85,8 +88,9 @@ class GeminiLiveClient(
         setupComplete.set(false)
         quota.recordRequest(model.id)
 
-                val wsUrl =  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
- val req = Request.Builder().url(wsUrl).build()
+        val wsUrl =
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
+        val req = Request.Builder().url(wsUrl).build()
 
         webSocket = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
@@ -121,7 +125,6 @@ class GeminiLiveClient(
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 if (running.get() && code != 1000) {
-                    // Attempt smooth auto-reconnect
                     scope.launch {
                         delay(1000)
                         if (running.get()) connect(screenWidth, screenHeight)
@@ -135,6 +138,7 @@ class GeminiLiveClient(
 
     fun setPaused(isPaused: Boolean) {
         paused.set(isPaused)
+        if (isPaused) audioQueue.clear()
     }
 
     fun sendScreenFrame(jpegBytes: ByteArray, uiHint: String = "") {
@@ -182,6 +186,9 @@ class GeminiLiveClient(
         setupComplete.set(false)
         micJob?.cancel()
         micJob = null
+        audioPlayJob?.cancel()
+        audioPlayJob = null
+        audioQueue.clear()
         runCatching { echoCanceler?.release() }
         echoCanceler = null
         runCatching { audioRecord?.stop(); audioRecord?.release() }
@@ -203,7 +210,6 @@ class GeminiLiveClient(
             return
         }
 
-        // Graceful reconnect before server drain (GoAway)
         if (obj.has("goAway") && running.get()) {
             callbacks.onTranscript("Reconnecting Live session...")
             runCatching { webSocket?.close(1000, "GoAway reconnect") }
@@ -214,7 +220,6 @@ class GeminiLiveClient(
             return
         }
 
-        // Handle tool calls from Live model
         obj.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { calls ->
             for (i in 0 until calls.length()) {
                 val fc = calls.getJSONObject(i)
@@ -225,7 +230,6 @@ class GeminiLiveClient(
             }
         }
 
-        // Handle audio + text output from Live model
         obj.optJSONObject("serverContent")?.let { sc ->
             sc.optJSONObject("outputTranscription")?.optString("text")?.let { tr ->
                 if (tr.isNotBlank()) callbacks.onTranscript(tr)
@@ -242,8 +246,8 @@ class GeminiLiveClient(
                         val mime = inline.optString("mimeType")
                         val data = inline.optString("data")
                         if (mime.startsWith("audio/pcm") && data.isNotBlank() && !paused.get()) {
-                            val pcm = Base64.decode(data, Base64.DEFAULT)
-                            audioTrack?.write(pcm, 0, pcm.size)
+                            runCatching { Base64.decode(data, Base64.DEFAULT) }
+                                .onSuccess { pcm -> audioQueue.offer(pcm) }
                         }
                     }
                 }
@@ -251,7 +255,7 @@ class GeminiLiveClient(
         }
     }
 
-        private fun initAudioOutput() {
+    private fun initAudioOutput() {
         if (audioTrack != null) return
         runCatching {
             val sampleRate = 24_000
@@ -260,8 +264,9 @@ class GeminiLiveClient(
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(4800)
+            val bufferSize = maxOf(minBuf * 4, sampleRate * 2 * 2) // 2-second buffer
 
-            audioTrack = AudioTrack.Builder()
+            val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -275,66 +280,85 @@ class GeminiLiveClient(
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )
-                .setBufferSizeInBytes(minBuf * 2)
+                .setBufferSizeInBytes(bufferSize)
                 .setTransferMode(AudioTrack.MODE_STREAM)
-                .build().apply { play() }
+                .build()
+            track.play()
+            audioTrack = track
+
+            audioQueue.clear()
+            audioPlayJob?.cancel()
+            audioPlayJob = scope.launch(Dispatchers.IO) {
+                while (isActive && running.get()) {
+                    val chunk = audioQueue.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                    if (!paused.get()) {
+                        runCatching {
+                            track.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING)
+                        }
+                    }
+                }
+            }
         }.onFailure {
             callbacks.onError("Audio output error: ${it.message}")
         }
     }
 
-
     @SuppressLint("MissingPermission")
     private fun startMicLoop() {
         if (micJob?.isActive == true) return
-        val sampleRate = 16_000
-        val minBuf = AudioRecord.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(3200)
+        runCatching {
+            val sampleRate = 16_000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(3200)
 
-        val record = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2
-        )
-        if (record.state != AudioRecord.STATE_INITIALIZED) {
-            callbacks.onError("Microphone initialization failed")
-            return
-        }
-        if (AcousticEchoCanceler.isAvailable()) {
-            echoCanceler = AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
-        }
-        audioRecord = record
-        record.startRecording()
+            val record = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+            if (record.state != AudioRecord.STATE_INITIALIZED) {
+                callbacks.onError("Microphone initialization failed")
+                return
+            }
+            if (AcousticEchoCanceler.isAvailable()) {
+                echoCanceler = AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
+            }
+            audioRecord = record
+            record.startRecording()
 
-        micJob = scope.launch {
-            val buffer = ByteArray(3200) // ~100ms chunks at 16kHz 16-bit mono
-            while (isActive && running.get()) {
-                val read = record.read(buffer, 0, buffer.size)
-                if (read > 0 && !paused.get() && setupComplete.get()) {
-                    val chunk = if (read == buffer.size) buffer else buffer.copyOf(read)
-                    val msg = JSONObject().apply {
-                        put("realtimeInput", JSONObject().apply {
-                            put("audio", JSONObject().apply {
-                                put("mimeType", "audio/pcm;rate=16000")
-                                put("data", Base64.encodeToString(chunk, Base64.NO_WRAP))
+            micJob = scope.launch {
+                val buffer = ByteArray(3200)
+                while (isActive && running.get()) {
+                    val read = record.read(buffer, 0, buffer.size)
+                    if (read > 0 && !paused.get() && setupComplete.get()) {
+                        val chunk = if (read == buffer.size) buffer else buffer.copyOf(read)
+                        val msg = JSONObject().apply {
+                            put("realtimeInput", JSONObject().apply {
+                                put("audio", JSONObject().apply {
+                                    put("mimeType", "audio/pcm;rate=16000")
+                                    put("data", Base64.encodeToString(chunk, Base64.NO_WRAP))
+                                })
                             })
-                        })
+                        }
+                        webSocket?.send(msg.toString())
                     }
-                    webSocket?.send(msg.toString())
                 }
             }
+        }.onFailure {
+            callbacks.onError("Mic error: ${it.message}")
         }
     }
 
     private fun buildSetupJson(modelId: String, w: Int, h: Int): String {
         val sysInstruction = """
             You are NectaGlide, a fast, friendly Skydive-style Android voice and screen assistant.
-            The user's phone screen is ${w}x${h} with numbered Set-of-Mark boxes [1], [2], [3]...
+            The user's phone screen has numbered Set-of-Mark boxes [1], [2], [3]...
+            CRITICAL COORDINATE RULE: ALWAYS return x, y, x2, y2 normalized between 0 and 1000 (0,0 = top-left; 1000,1000 = bottom-right).
             Listen continuously, answer concisely in natural speech, and use your tools to control the phone when asked.
             Always set sensitive=true when sending messages, paying, deleting, or posting publicly.
         """.trimIndent()
@@ -347,13 +371,13 @@ class GeminiLiveClient(
                         "reason" to "STRING",
                         "sensitive" to "BOOLEAN"
                     ), listOf("nodeId", "reason")))
-                    put(decl("tap_xy", "Tap exact x,y screen coordinates.", mapOf(
+                    put(decl("tap_xy", "Tap normalized x,y screen coordinates (0-1000).", mapOf(
                         "x" to "INTEGER",
                         "y" to "INTEGER",
                         "reason" to "STRING",
                         "sensitive" to "BOOLEAN"
                     ), listOf("x", "y", "reason")))
-                    put(decl("swipe", "Swipe or scroll from (x,y) to (x2,y2).", mapOf(
+                    put(decl("swipe", "Swipe or drag using normalized coordinates (0-1000).", mapOf(
                         "x" to "INTEGER", "y" to "INTEGER",
                         "x2" to "INTEGER", "y2" to "INTEGER",
                         "reason" to "STRING"
@@ -369,7 +393,7 @@ class GeminiLiveClient(
             })
         }
 
-        val root = JSONObject().apply {
+        return JSONObject().apply {
             put("setup", JSONObject().apply {
                 put("model", "models/$modelId")
                 put("generationConfig", JSONObject().apply {
@@ -381,8 +405,7 @@ class GeminiLiveClient(
                 })
                 put("tools", tools)
             })
-        }
-        return root.toString()
+        }.toString()
     }
 
     private fun decl(
