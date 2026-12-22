@@ -16,7 +16,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.FastOutSlowInInterpolator
+import android.view.animation.AccelerateDecelerateInterpolator
 import com.parth.nectaglide.data.CursorStyle
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -259,7 +259,7 @@ class CursorOverlay(private val context: Context) {
             moveAnimator?.cancel()
             moveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = durationMs
-                interpolator = FastOutSlowInInterpolator()
+                interpolator = AccelerateDecelerateInterpolator()
                 addUpdateListener { anim ->
                     val t = anim.animatedValue as Float
                     val inv = 1f - t
