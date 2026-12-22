@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">NectaGlide</string>
+    <string name="accessibility_label">NectaGlide Agent Control</string>
+    <string name="accessibility_description">Enables NectaGlide to see UI buttons, glide its cursor to execute your tasks, detect blocked banking apps, and trigger emergency stop on Volume Down double-press.</string>
+</resources>
