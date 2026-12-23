@@ -1,15 +1,12 @@
 package com.parth.nectaglide.core
 
-import android.Manifest
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -26,31 +23,23 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
-import com.parth.nectaglide.MainActivity
 import com.parth.nectaglide.R
 import com.parth.nectaglide.data.UiElementNode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.ByteArrayOutputStream
-import kotlin.math.min
 
-/**
- * Foreground Service managing MediaProjection screen capture, resized JPEG encoding,
- * Set-of-Mark numbered box stamping, and perceptual hashing for screen-change detection.
- */
 class ScreenCaptureService : Service() {
 
     companion object {
-        const val ACTION_START = "com.parth.nectaglide.START_CAPTURE"
-        const val ACTION_STOP = "com.parth.nectaglide.STOP_CAPTURE"
         const val EXTRA_RESULT_CODE = "result_code"
-        const val EXTRA_RESULT_DATA = "result_data"
-
-        private const val CHANNEL_ID = "nectaglide_capture_channel"
-        private const val NOTIF_ID = 4109
+        const val EXTRA_DATA = "data"
+        private const val CHANNEL_ID = "nectaglide_capture"
+        private const val NOTIF_ID = 707
 
         @Volatile
         var instance: ScreenCaptureService? = null
@@ -58,34 +47,18 @@ class ScreenCaptureService : Service() {
 
         private val _isRunning = MutableStateFlow(false)
         val isRunningFlow: StateFlow<Boolean> = _isRunning.asStateFlow()
-
-        fun start(context: Context, resultCode: Int, data: Intent) {
-            val intent = Intent(context, ScreenCaptureService::class.java).apply {
-                action = ACTION_START
-                putExtra(EXTRA_RESULT_CODE, resultCode)
-                putExtra(EXTRA_RESULT_DATA, data)
-            }
-            ContextCompat.startForegroundService(context, intent)
-        }
-
-        fun stop(context: Context) {
-            val intent = Intent(context, ScreenCaptureService::class.java).apply {
-                action = ACTION_STOP
-            }
-            context.startService(intent)
-        }
     }
 
-    private var projection: MediaProjection? = null
+    private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
-    private var bgThread: HandlerThread? = null
-    private var bgHandler: Handler? = null
+    private var handlerThread: HandlerThread? = null
+    private var handler: Handler? = null
 
-    private var captureWidth = 720
-    private var captureHeight = 1280
     private var fullScreenWidth = 1080
     private var fullScreenHeight = 2400
+    private var captureWidth = 720
+    private var captureHeight = 1600
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -96,145 +69,140 @@ class ScreenCaptureService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                teardownProjection()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            ACTION_START -> {
-                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
-                val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
-                }
-
-                if (resultCode != Activity.RESULT_OK || resultData == null) {
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-
-                promoteToForeground()
-                setupProjection(resultCode, resultData)
-            }
-        }
-        return START_STICKY
-    }
-
-    private fun promoteToForeground() {
-        val notif = buildNotification()
+        val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            var serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            val hasMic = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasMic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                serviceType = serviceType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            }
-            startForeground(NOTIF_ID, notif, serviceType)
+            startForeground(
+                NOTIF_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
         } else {
-            startForeground(NOTIF_ID, notif)
+            startForeground(NOTIF_ID, notification)
         }
+
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+            ?: Activity.RESULT_CANCELED
+        @Suppress("DEPRECATION")
+        val data: Intent? = intent?.getParcelableExtra(EXTRA_DATA)
+
+        if (resultCode == Activity.RESULT_OK && data != null) {
+            setupProjection(resultCode, data)
+        } else {
+            stopSelf()
+        }
+        return START_NOT_STICKY
     }
 
     private fun setupProjection(resultCode: Int, data: Intent) {
-        teardownProjection()
+        releaseProjection()
+
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.maximumWindowMetrics.bounds
+            fullScreenWidth = bounds.width()
+            fullScreenHeight = bounds.height()
+        } else {
+            val realMetrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(realMetrics)
+            fullScreenWidth = realMetrics.widthPixels
+            fullScreenHeight = realMetrics.heightPixels
+        }
 
         val dm = resources.displayMetrics
-        fullScreenWidth = dm.widthPixels
-        fullScreenHeight = dm.heightPixels
-
-        // Downscale to max 720px width to keep TPM low while keeping Set-of-Mark labels crisp
-        val scale = min(1f, 720f / fullScreenWidth.toFloat())
+        val scale = (720f / fullScreenWidth.toFloat()).coerceAtMost(1f)
         captureWidth = (fullScreenWidth * scale).toInt().coerceAtLeast(360)
         captureHeight = (fullScreenHeight * scale).toInt().coerceAtLeast(640)
 
-        bgThread = HandlerThread("NectaGlideCapture").apply { start() }
-        bgHandler = Handler(bgThread!!.looper)
+        handlerThread = HandlerThread("NectaGlideCapture").apply { start() }
+        handler = Handler(handlerThread!!.looper)
 
-        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val mp = mpm.getMediaProjection(resultCode, data) ?: run {
+        val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val projection = mpManager.getMediaProjection(resultCode, data) ?: run {
             stopSelf()
             return
         }
-        projection = mp
-
-        // Required on Android 14+ BEFORE createVirtualDisplay()
-        mp.registerCallback(object : MediaProjection.Callback() {
+        mediaProjection = projection
+        projection.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
-                teardownProjection()
+                releaseProjection()
                 stopSelf()
             }
-        }, bgHandler)
+        }, handler)
 
-        val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
-        imageReader = reader
-
-        virtualDisplay = mp.createVirtualDisplay(
-            "NectaGlideDisplay",
+        imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 3)
+        virtualDisplay = projection.createVirtualDisplay(
+            "NectaGlideScreen",
             captureWidth,
             captureHeight,
             dm.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
+            imageReader!!.surface,
             null,
-            bgHandler
+            handler
         )
         _isRunning.value = true
     }
 
-    /** Grabs the latest screen frame as an ARGB_8888 Bitmap. */
+    fun getFullScreenDimensions(): Pair<Int, Int> = fullScreenWidth to fullScreenHeight
+
+    /**
+     * Drains any buffered older images and grabs the freshest available frame.
+     */
     fun captureLatestBitmap(): Bitmap? {
         val reader = imageReader ?: return null
-        val image = reader.acquireLatestImage() ?: return null
         return try {
+            var latest = reader.acquireNextImage()
+            while (true) {
+                val next = reader.acquireNextImage()
+                if (next == null) break
+                latest?.close()
+                latest = next
+            }
+            val image = latest ?: return null
             val plane = image.planes[0]
             val buffer = plane.buffer
             val pixelStride = plane.pixelStride
             val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * captureWidth
+            val rowPadding = rowStride - pixelStride * image.width
 
             val raw = Bitmap.createBitmap(
-                captureWidth + rowPadding / pixelStride,
-                captureHeight,
+                image.width + rowPadding / pixelStride,
+                image.height,
                 Bitmap.Config.ARGB_8888
             )
             raw.copyPixelsFromBuffer(buffer)
-            val cropped = Bitmap.createBitmap(raw, 0, 0, captureWidth, captureHeight)
-            raw.recycle()
-            cropped
+            image.close()
+
+            if (raw.width != captureWidth || raw.height != captureHeight) {
+                val cropped = Bitmap.createBitmap(raw, 0, 0, captureWidth, captureHeight)
+                raw.recycle()
+                cropped
+            } else {
+                raw
+            }
         } catch (_: Exception) {
             null
-        } finally {
-            image.close()
         }
     }
 
-    /**
-     * Stamps Set-of-Mark numbered boxes [1], [2], [3]... onto a copy of [source]
-     * and encodes it as a compact JPEG for Gemini vision.
-     */
     fun encodeSetOfMarkJpeg(
         source: Bitmap,
         nodes: List<UiElementNode>,
-        quality: Int = 72
+        quality: Int = 76
     ): ByteArray {
         val annotated = source.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(annotated)
-        val scaleX = annotated.width.toFloat() / fullScreenWidth.toFloat()
-        val scaleY = annotated.height.toFloat() / fullScreenHeight.toFloat()
+        val sx = annotated.width.toFloat() / fullScreenWidth.toFloat()
+        val sy = annotated.height.toFloat() / fullScreenHeight.toFloat()
 
         val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#CC00F0FF")
             style = Paint.Style.STROKE
-            strokeWidth = 2.2f
+            strokeWidth = 2.4f
         }
         val tagBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#E6070A12")
+            color = Color.parseColor("#E60B1020")
             style = Paint.Style.FILL
         }
         val tagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -243,21 +211,18 @@ class ScreenCaptureService : Service() {
             isFakeBoldText = true
         }
 
-        val rect = RectF()
-        nodes.take(65).forEach { node ->
-            val l = node.boundsLeft * scaleX
-            val t = node.boundsTop * scaleY
-            val r = node.boundsRight * scaleX
-            val b = node.boundsBottom * scaleY
-            rect.set(l, t, r, b)
-            canvas.drawRect(rect, boxPaint)
+        nodes.take(65).forEach { n ->
+            val l = (n.boundsLeft * sx).coerceIn(0f, annotated.width.toFloat())
+            val t = (n.boundsTop * sy).coerceIn(0f, annotated.height.toFloat())
+            val r = (n.boundsRight * sx).coerceIn(l + 1f, annotated.width.toFloat())
+            val b = (n.boundsBottom * sy).coerceIn(t + 1f, annotated.height.toFloat())
+            canvas.drawRect(l, t, r, b, boxPaint)
 
-            val label = "${node.id}"
+            val label = n.id.toString()
             val tw = tagTextPaint.measureText(label)
-            val tagL = l.coerceIn(0f, (annotated.width - tw - 10f).coerceAtLeast(0f))
-            val tagT = t.coerceIn(0f, (annotated.height - 24f).coerceAtLeast(0f))
-            canvas.drawRoundRect(tagL, tagT, tagL + tw + 10f, tagT + 22f, 5f, 5f, tagBgPaint)
-            canvas.drawText(label, tagL + 5f, tagT + 17f, tagTextPaint)
+            val tagRect = RectF(l, (t - 20f).coerceAtLeast(0f), l + tw + 8f, (t + 2f).coerceAtLeast(22f))
+            canvas.drawRoundRect(tagRect, 4f, 4f, tagBgPaint)
+            canvas.drawText(label, tagRect.left + 4f, tagRect.bottom - 5f, tagTextPaint)
         }
 
         val out = ByteArrayOutputStream()
@@ -266,90 +231,65 @@ class ScreenCaptureService : Service() {
         return out.toByteArray()
     }
 
-    /** 64-bit average perceptual hash for fast screen-change & stuck-loop detection. */
-    fun computePerceptualHash(bitmap: Bitmap): Long {
-        val small = Bitmap.createScaledBitmap(bitmap, 8, 8, true)
-        val pixels = IntArray(64)
-        small.getPixels(pixels, 0, 8, 0, 0, 8, 8)
-        small.recycle()
-
-        val luma = IntArray(64)
+    fun computePerceptualHash(bmp: Bitmap): Long {
+        val small = Bitmap.createScaledBitmap(bmp, 8, 8, false)
+        val lum = IntArray(64)
         var sum = 0
-        for (i in 0 until 64) {
-            val c = pixels[i]
-            val gray = ((Color.red(c) * 30 + Color.green(c) * 59 + Color.blue(c) * 11) / 100)
-            luma[i] = gray
-            sum += gray
+        for (y in 0 until 8) {
+            for (x in 0 until 8) {
+                val px = small.getPixel(x, y)
+                val v = (Color.red(px) * 3 + Color.green(px) * 6 + Color.blue(px)) / 10
+                lum[y * 8 + x] = v
+                sum += v
+            }
         }
+        small.recycle()
         val avg = sum / 64
         var hash = 0L
         for (i in 0 until 64) {
-            if (luma[i] >= avg) {
-                hash = hash or (1L shl i)
-            }
+            if (lum[i] >= avg) hash = hash or (1L shl i)
         }
         return hash
     }
 
-    fun getFullScreenDimensions(): Pair<Int, Int> = fullScreenWidth to fullScreenHeight
-
-    private fun teardownProjection() {
+    private fun releaseProjection() {
         _isRunning.value = false
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
         runCatching { imageReader?.close() }
         imageReader = null
-        runCatching { projection?.stop() }
-        projection = null
-        runCatching { bgThread?.quitSafely() }
-        bgThread = null
-        bgHandler = null
+        runCatching { mediaProjection?.stop() }
+        mediaProjection = null
+        runCatching { handlerThread?.quitSafely() }
+        handlerThread = null
+        handler = null
     }
 
     override fun onDestroy() {
-        teardownProjection()
+        releaseProjection()
         instance = null
         super.onDestroy()
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
+            val ch = NotificationChannel(
                 CHANNEL_ID,
-                "NectaGlide Vision & Voice",
+                "NectaGlide Screen Capture",
                 NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Keeps screen vision and voice active while NectaGlide is running."
-            }
+            )
             val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(channel)
+            nm.createNotificationChannel(ch)
         }
     }
 
     private fun buildNotification(): Notification {
-        val openIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val stopIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, ScreenCaptureService::class.java).apply { action = ACTION_STOP },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_nectaglide)
             .setContentTitle("NectaGlide Active")
-            .setContentText("Screen vision ready • Double-press Vol Down to Emergency Stop")
+            .setContentText("Screen capture ready for on-device agent")
             .setOngoing(true)
-            .setContentIntent(openIntent)
-            .addAction(0, "Stop Capture", stopIntent)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
     }
 }
