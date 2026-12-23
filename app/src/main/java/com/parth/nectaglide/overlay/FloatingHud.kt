@@ -19,11 +19,6 @@ import com.parth.nectaglide.data.AgentUiState
 import com.parth.nectaglide.data.PendingConfirmation
 import kotlin.math.abs
 
-/**
- * Draggable Floating HUD anchored near the bottom-left edge so it stays clear of
- * top app bars (YouTube Search, back buttons) and supports temporary invisibility
- * strictly during screenshot capture so Gemini never sees or taps its own overlay.
- */
 class FloatingHud(
     private val context: Context,
     private val onPauseToggle: () -> Unit,
@@ -35,11 +30,13 @@ class FloatingHud(
 
     private var hudView: LinearLayout? = null
     private var hudParams: WindowManager.LayoutParams? = null
+    private var expandedContent: LinearLayout? = null
+    private var miniBubble: TextView? = null
     private var statusTv: TextView? = null
     private var metaTv: TextView? = null
     private var pauseBtn: Button? = null
+    private var isCollapsed = false
     private var isShown = false
-
     private var confirmView: LinearLayout? = null
 
     private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
@@ -52,70 +49,123 @@ class FloatingHud(
             val root = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(8), dp(10), dp(8))
+                setPadding(dp(10), dp(8), dp(10), dp(8))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#E60B1020"))
-                    cornerRadius = dp(24).toFloat()
+                    setColor(Color.parseColor("#EB0B1020"))
+                    cornerRadius = dp(22).toFloat()
                     setStroke(dp(1), Color.parseColor("#AA00F0FF"))
                 }
                 elevation = 16f
             }
 
-            val infoCol = LinearLayout(context).apply {
+            // Compact bubble shown when minimized
+            miniBubble = TextView(context).apply {
+                text = "NG"
+                setTextColor(Color.parseColor("#00F0FF"))
+                textSize = 13f
+                paint.isFakeBoldText = true
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                visibility = View.GONE
+                setOnClickListener { setCollapsed(false) }
+            }
+
+            val content = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(dp(168), LinearLayout.LayoutParams.WRAP_CONTENT)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+            expandedContent = content
+
+            val topRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
             }
 
             metaTv = TextView(context).apply {
                 text = "NectaGlide • Auto"
                 setTextColor(Color.parseColor("#00F0FF"))
-                textSize = 10.5f
+                textSize = 11f
                 isSingleLine = true
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
+
+            val minBtn = TextView(context).apply {
+                text = " — "
+                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 13f
+                setPadding(dp(6), dp(2), dp(6), dp(2))
+                setOnClickListener { setCollapsed(true) }
+            }
+
+            topRow.addView(metaTv)
+            topRow.addView(minBtn)
+
             statusTv = TextView(context).apply {
                 text = "Ready"
                 setTextColor(Color.WHITE)
                 textSize = 12f
-                isSingleLine = true
+                maxLines = 3
+                layoutParams = LinearLayout.LayoutParams(dp(230), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(2)
+                    bottomMargin = dp(6)
+                }
             }
-            infoCol.addView(metaTv)
-            infoCol.addView(statusTv)
+
+            val btnRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
 
             pauseBtn = Button(context).apply {
                 text = "PAUSE"
-                textSize = 10f
+                textSize = 11f
+                isAllCaps = true
+                maxLines = 1
+                minWidth = dp(82)
                 setTextColor(Color.parseColor("#0B1020"))
-                setPadding(dp(10), dp(2), dp(10), dp(2))
+                setPadding(dp(12), dp(4), dp(12), dp(4))
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#00F0FF"))
-                    cornerRadius = dp(14).toFloat()
+                    cornerRadius = dp(12).toFloat()
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    dp(32)
-                ).apply { marginStart = dp(8) }
+                    dp(34)
+                )
                 setOnClickListener { onPauseToggle() }
             }
 
             val stopBtn = Button(context).apply {
                 text = "STOP"
-                textSize = 10f
+                textSize = 11f
+                isAllCaps = true
+                maxLines = 1
+                minWidth = dp(78)
                 setTextColor(Color.WHITE)
-                setPadding(dp(10), dp(2), dp(10), dp(2))
+                setPadding(dp(12), dp(4), dp(12), dp(4))
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#FF2E63"))
-                    cornerRadius = dp(14).toFloat()
+                    cornerRadius = dp(12).toFloat()
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    dp(32)
-                ).apply { marginStart = dp(6) }
+                    dp(34)
+                ).apply { marginStart = dp(8) }
                 setOnClickListener { onEmergencyStop() }
             }
 
-            root.addView(infoCol)
-            root.addView(pauseBtn)
-            root.addView(stopBtn)
+            btnRow.addView(pauseBtn)
+            btnRow.addView(stopBtn)
+
+            content.addView(topRow)
+            content.addView(statusTv)
+            content.addView(btnRow)
+
+            root.addView(miniBubble)
+            root.addView(content)
 
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -127,7 +177,7 @@ class FloatingHud(
             ).apply {
                 gravity = Gravity.BOTTOM or Gravity.START
                 x = dp(14)
-                y = dp(78) // Sits safely above the 3-button nav bar and away from top search bars
+                y = dp(78)
             }
 
             var initX = 0
@@ -168,7 +218,12 @@ class FloatingHud(
         }
     }
 
-    /** Temporarily hides the HUD during screenshot capture so Gemini never sees/taps it. */
+    private fun setCollapsed(collapsed: Boolean) {
+        isCollapsed = collapsed
+        expandedContent?.visibility = if (collapsed) View.GONE else View.VISIBLE
+        miniBubble?.visibility = if (collapsed) View.VISIBLE else View.GONE
+    }
+
     fun setTemporarilyHidden(hidden: Boolean) {
         mainHandler.post {
             hudView?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
@@ -178,13 +233,13 @@ class FloatingHud(
     fun update(state: AgentUiState) {
         mainHandler.post {
             val isPaused = state.runState == AgentRunState.PAUSED
-            metaTv?.text = if (isPaused) "PAUSED • ${state.activeMode.label}" else "${state.activeMode.label} • ${state.activeModel}"
+            metaTv?.text = if (isPaused) "PAUSED • ${state.activeMode.label}" else "${state.activeMode.label} •${state.activeModel}"
             metaTv?.setTextColor(Color.parseColor(if (isPaused) "#FBBF24" else "#00F0FF"))
             statusTv?.text = state.statusText
             pauseBtn?.text = if (isPaused) "RESUME" else "PAUSE"
             pauseBtn?.background = GradientDrawable().apply {
                 setColor(Color.parseColor(if (isPaused) "#FBBF24" else "#00F0FF"))
-                cornerRadius = dp(14).toFloat()
+                cornerRadius = dp(12).toFloat()
             }
         }
     }
@@ -192,7 +247,6 @@ class FloatingHud(
     fun showConfirmation(pending: PendingConfirmation) {
         mainHandler.post {
             dismissConfirmation()
-
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(20), dp(18), dp(20), dp(18))
@@ -262,9 +316,7 @@ class FloatingHud(
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.CENTER
-            }
+            ).apply { gravity = Gravity.CENTER }
 
             runCatching {
                 wm.addView(card, params)
