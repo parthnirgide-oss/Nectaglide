@@ -31,6 +31,7 @@ class SecurePrefs(context: Context) {
         private const val KEY_SENSITIVE_CONFIRM = "sensitive_confirm"
         private const val KEY_VOICE_FEEDBACK = "voice_feedback"
         private const val KEY_BLOCKLIST_CSV = "blocklist_csv"
+        private const val KEY_MIC_SENSITIVITY = "mic_sensitivity"
 
         private val DEFAULT_BLOCKLIST = emptySet<String>()
     }
@@ -113,6 +114,10 @@ class SecurePrefs(context: Context) {
     fun isVoiceFeedbackEnabled(): Boolean = prefs.getBoolean(KEY_VOICE_FEEDBACK, true)
     fun setVoiceFeedbackEnabled(v: Boolean) = prefs.edit().putBoolean(KEY_VOICE_FEEDBACK, v).apply()
 
+    /** RMS threshold for interrupting Skydive Live speech (lower = more sensitive). Default: 1400f */
+    fun getMicSensitivityThreshold(): Float = prefs.getFloat(KEY_MIC_SENSITIVITY, 1400f)
+    fun setMicSensitivityThreshold(v: Float) = prefs.edit().putFloat(KEY_MIC_SENSITIVITY, v.coerceIn(400f, 5000f)).apply()
+
     fun getBlocklist(): Set<String> {
         if (!prefs.contains(KEY_BLOCKLIST_CSV)) return DEFAULT_BLOCKLIST
         val csv = prefs.getString(KEY_BLOCKLIST_CSV, "").orEmpty()
@@ -134,6 +139,7 @@ class SecurePrefs(context: Context) {
             put("cursorTrail", isCursorTrailEnabled())
             put("sensitiveConfirm", isSensitiveConfirmEnabled())
             put("voiceFeedback", isVoiceFeedbackEnabled())
+            put("micSensitivityThreshold", getMicSensitivityThreshold().toDouble())
             put("blocklist", JSONArray(getBlocklist().toList()))
         }
         return obj.toString(2)
@@ -152,6 +158,7 @@ class SecurePrefs(context: Context) {
             if (obj.has("cursorTrail")) setCursorTrailEnabled(obj.getBoolean("cursorTrail"))
             if (obj.has("sensitiveConfirm")) setSensitiveConfirmEnabled(obj.getBoolean("sensitiveConfirm"))
             if (obj.has("voiceFeedback")) setVoiceFeedbackEnabled(obj.getBoolean("voiceFeedback"))
+            if (obj.has("micSensitivityThreshold")) setMicSensitivityThreshold(obj.getDouble("micSensitivityThreshold").toFloat())
             if (obj.has("blocklist")) {
                 val arr = obj.getJSONArray("blocklist")
                 val set = mutableSetOf<String>()
