@@ -78,6 +78,7 @@ class GeminiClient(
         goal: String,
         mode: AgentMode,
         screenshotJpeg: ByteArray?,
+        previousThumbs: List<ByteArray> = emptyList(),
         nodes: List<UiElementNode>,
         history: List<String>,
         screenWidth: Int,
@@ -105,6 +106,7 @@ class GeminiClient(
                     goal = goal,
                     mode = mode,
                     screenshotJpeg = screenshotJpeg,
+                    previousThumbs = previousThumbs,
                     nodes = nodes,
                     history = history,
                     screenWidth = screenWidth,
@@ -147,6 +149,7 @@ class GeminiClient(
         goal: String,
         mode: AgentMode,
         screenshotJpeg: ByteArray?,
+        previousThumbs: List<ByteArray>,
         nodes: List<UiElementNode>,
         history: List<String>,
         screenWidth: Int,
@@ -155,28 +158,33 @@ class GeminiClient(
     ): JSONObject {
         val isGemma = model.id.startsWith("gemma")
         val modeNote = if (mode == AgentMode.LEARN_GUIDE) {
-            "You are in LEARN/GUIDE MODE. Point the user to the single next button to tap with a short friendly instruction in 'reason'."
+            "You are in LEARN/GUIDE MODE. Point the user to the single next button or scroll direction with a short instruction in 'reason'."
         } else {
-            "You are in AUTONOMOUS EXECUTION MODE. Return the single best next Android UI action."
+            "You are in AUTONOMOUS EXECUTION MODE. Complete the ENTIRE goal yourself—do NOT stop halfway or tell the user to do it."
         }
 
         val systemText = """
             You are NectaGlide, an expert Android GUI agent.
             $modeNote
-            CRITICAL COORDINATE RULE:
-            - ALWAYS return x, y, x2, y2 normalized between 0 and 1000 (0,0 = top-left of screen; 1000,1000 = bottom-right).
-            - For buttons with Set-of-Mark boxes [1], [2], [3]..., prefer 'tap_node' with the exact nodeId.
-            - For games, chess boards (like Duolingo Chess), or canvas apps without boxes, use 'tap_xy' or 'swipe' with precise normalized 0..1000 coordinates.
-            - For chess moves: either drag with 'swipe' from piece center (x,y) to destination square center (x2,y2), OR tap the piece then tap the target square.
+            CRITICAL RULES:
+            - The screenshot has a faint 0..1000 coordinate ruler along the top & left edges, and a small red crosshair showing your LAST TAP.
+            - ALWAYS return x, y, x2, y2 normalized between 0 and 1000 (0,0 = top-left; 1000,1000 = bottom-right).
+            - Use 'tap_node' for clear standard buttons with Set-of-Mark boxes [1], [2], [3]...
+            - Use 'tap_exact' when clicking tiny/hidden web buttons (like Colab Run) or custom canvas apps/games (like Duolingo Chess) so node snapping is bypassed.
+            - Use 'long_press' to press-and-hold (optional durationMs).
+            - For general scrolling, use preset 'scroll_up', 'scroll_down', 'scroll_left', or 'scroll_right'.
+            - For exact/custom drags (like moving a chess piece or diagonal scroll), use 'swipe' with (x, y) -> (x2, y2).
+            - For chess (Duolingo Chess): prefer two-step 'tap_exact' (tap piece center -> next turn tap destination square center) or slow 'swipe' (durationMs: 550).
             Set "sensitive": true only when sending a message/email, paying money, purchasing, deleting data, or posting publicly.
-            Return ONLY valid JSON (no markdown fences, no extra prose):
+            Return ONLY valid JSON:
             {
-              "type": "tap_node" | "tap_xy" | "swipe" | "type_text" | "back" | "home" | "recents" | "wait" | "done" | "ask_user",
+              "type": "tap_node" | "tap_xy" | "tap_exact" | "long_press" | "swipe" | "scroll_up" | "scroll_down" | "scroll_left" | "scroll_right" | "type_text" | "back" | "home" | "recents" | "wait" | "done" | "ask_user",
               "nodeId": number or null,
               "x": number (0-1000) or null,
               "y": number (0-1000) or null,
               "x2": number (0-1000) or null,
               "y2": number (0-1000) or null,
+              "durationMs": number or null,
               "text": string or null,
               "reason": "short 3-8 word explanation shown on cursor badge",
               "sensitive": boolean
@@ -196,14 +204,14 @@ class GeminiClient(
             }
         }
 
-        val historyText = if (history.isEmpty()) "None yet." else history.takeLast(6).joinToString("\n")
+        val historyText = if (history.isEmpty()) "None yet." else history.takeLast(25).joinToString("\n")
         val stuckWarning = if (stuckAttempt) {
-            "\nWARNING: The screen did NOT change after the last action! Try a different element, scroll/swipe, or press back."
+            "\nWARNING: The screen did NOT change after the last action! Adjust coordinates, use 'tap_exact', 'long_press', or 'scroll_down'/'back'."
         } else ""
 
         val userPrompt = """
-            GOAL: $goal
-            RECENT STEPS:
+            GOAL (THIS SESSION ONLY): $goal
+            FULL STEP HISTORY:
             $historyText$stuckWarning
             
             UI ELEMENTS (normalized 0..1000):
@@ -213,7 +221,20 @@ class GeminiClient(
         """.trimIndent()
 
         val parts = JSONArray()
+        // Attach up to 2 older compact thumbnails for visual continuity on Gemini models
+        if (!isGemma && previousThumbs.isNotEmpty()) {
+            previousThumbs.takeLast(2).forEachIndexed { idx, thumb ->
+                parts.put(JSONObject().put("text", "Earlier frame #${idx + 1} (for context):"))
+                parts.put(JSONObject().apply {
+                    put("inlineData", JSONObject().apply {
+                        put("mimeType", "image/jpeg")
+                        put("data", Base64.encodeToString(thumb, Base64.NO_WRAP))
+                    })
+                })
+            }
+        }
         if (screenshotJpeg != null && (!isGemma || screenshotJpeg.size < 95_000)) {
+            parts.put(JSONObject().put("text", "CURRENT SCREEN (act on this one):"))
             parts.put(JSONObject().apply {
                 put("inlineData", JSONObject().apply {
                     put("mimeType", "image/jpeg")
@@ -252,7 +273,7 @@ class GeminiClient(
         val sb = StringBuilder()
         for (i in 0 until parts.length()) {
             val part = parts.getJSONObject(i)
-            if (part.has("text")) sb.append(part.getString(i.let { "text" }))
+            if (part.has("text")) sb.append(part.getString("text"))
         }
         return sb.toString()
     }
@@ -277,6 +298,7 @@ class GeminiClient(
             y = if (obj.isNull("y")) null else obj.optInt("y"),
             x2 = if (obj.isNull("x2")) null else obj.optInt("x2"),
             y2 = if (obj.isNull("y2")) null else obj.optInt("y2"),
+            durationMs = if (obj.isNull("durationMs")) null else obj.optLong("durationMs"),
             text = if (obj.isNull("text")) null else obj.optString("text"),
             reason = obj.optString("reason", "Acting..."),
             sensitive = obj.optBoolean("sensitive", false)
