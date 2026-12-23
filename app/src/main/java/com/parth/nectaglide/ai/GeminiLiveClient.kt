@@ -28,10 +28,11 @@ import org.json.JSONObject
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.sqrt
 
 /**
  * Skydive-style continuous bidirectional audio + screen + tool-calling WebSocket client
- * using a dedicated queued AudioTrack buffer so speech never cuts off after 1-2 words.
+ * with hybrid half-duplex echo suppression + sustained speech barge-in gate.
  */
 class GeminiLiveClient(
     private val router: ModelRouter,
@@ -62,6 +63,9 @@ class GeminiLiveClient(
     private val audioQueue = LinkedBlockingQueue<ByteArray>()
     private var audioPlayJob: Job? = null
     private var micJob: Job? = null
+
+    @Volatile
+    private var lastAudioPlayMs = 0L
 
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
@@ -293,7 +297,9 @@ class GeminiLiveClient(
                     val chunk = audioQueue.poll(200, TimeUnit.MILLISECONDS) ?: continue
                     if (!paused.get()) {
                         runCatching {
+                            lastAudioPlayMs = System.currentTimeMillis()
                             track.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING)
+                            lastAudioPlayMs = System.currentTimeMillis()
                         }
                     }
                 }
@@ -301,6 +307,19 @@ class GeminiLiveClient(
         }.onFailure {
             callbacks.onError("Audio output error: ${it.message}")
         }
+    }
+
+    private fun computeRms(pcm16: ByteArray, length: Int): Double {
+        var sumSq = 0.0
+        val samples = length / 2
+        if (samples == 0) return 0.0
+        var i = 0
+        while (i + 1 < length) {
+            val sample = ((pcm16[i + 1].toInt() shl 8) or (pcm16[i].toInt() and 0xFF)).toShort()
+            sumSq += sample * sample
+            i += 2
+        }
+        return sqrt(sumSq / samples)
     }
 
     @SuppressLint("MissingPermission")
@@ -332,20 +351,43 @@ class GeminiLiveClient(
             record.startRecording()
 
             micJob = scope.launch {
-                val buffer = ByteArray(3200)
+                val buffer = ByteArray(3200) // ~100ms per chunk at 16kHz PCM16
+                var consecutiveLoudFrames = 0
                 while (isActive && running.get()) {
                     val read = record.read(buffer, 0, buffer.size)
                     if (read > 0 && !paused.get() && setupComplete.get()) {
-                        val chunk = if (read == buffer.size) buffer else buffer.copyOf(read)
-                        val msg = JSONObject().apply {
-                            put("realtimeInput", JSONObject().apply {
-                                put("audio", JSONObject().apply {
-                                    put("mimeType", "audio/pcm;rate=16000")
-                                    put("data", Base64.encodeToString(chunk, Base64.NO_WRAP))
-                                })
-                            })
+                        val speakerActive = (System.currentTimeMillis() - lastAudioPlayMs) < 550L || audioQueue.isNotEmpty()
+                        val shouldSend: Boolean = if (speakerActive) {
+                            val rms = computeRms(buffer, read)
+                            // Only interrupt Gemini if sustained loud speech (~300ms) exceeds echo threshold
+                            if (rms > 2400.0) {
+                                consecutiveLoudFrames++
+                            } else {
+                                consecutiveLoudFrames = 0
+                            }
+                            if (consecutiveLoudFrames >= 3) {
+                                audioQueue.clear()
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            consecutiveLoudFrames = 0
+                            true
                         }
-                        webSocket?.send(msg.toString())
+
+                        if (shouldSend) {
+                            val chunk = if (read == buffer.size) buffer else buffer.copyOf(read)
+                            val msg = JSONObject().apply {
+                                put("realtimeInput", JSONObject().apply {
+                                    put("audio", JSONObject().apply {
+                                        put("mimeType", "audio/pcm;rate=16000")
+                                        put("data", Base64.encodeToString(chunk, Base64.NO_WRAP))
+                                    })
+                                })
+                            }
+                            webSocket?.send(msg.toString())
+                        }
                     }
                 }
             }
