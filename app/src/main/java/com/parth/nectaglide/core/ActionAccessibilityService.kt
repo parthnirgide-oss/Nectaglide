@@ -12,6 +12,7 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.parth.nectaglide.data.UiElementNode
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,6 +35,7 @@ class ActionAccessibilityService : AccessibilityService() {
             private set
 
         val userTapCounter = AtomicLong(0L)
+        val lastUiChangeMs = AtomicLong(0L)
 
         @Volatile
         var onEmergencyStopRequested: (() -> Unit)? = null
@@ -54,20 +56,41 @@ class ActionAccessibilityService : AccessibilityService() {
         if (event == null) return
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                lastUiChangeMs.set(System.currentTimeMillis())
                 val pkg = event.packageName?.toString().orEmpty()
                 if (pkg.isNotBlank() && pkg != currentForegroundPackage) {
                     currentForegroundPackage = pkg
                     onForegroundPackageChanged?.invoke(pkg)
                 }
             }
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                lastUiChangeMs.set(System.currentTimeMillis())
+            }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                lastUiChangeMs.set(System.currentTimeMillis())
                 userTapCounter.incrementAndGet()
             }
         }
     }
 
-    override fun onInterrupt() {
-        // Required override
+    override fun onInterrupt() {}
+
+    /**
+     * Event-driven UI settle wait: returns once no content/window changes occur for [quietMs],
+     * or when [maxWaitMs] elapses. Avoids grabbing stale mid-animation frames.
+     */
+    suspend fun awaitUiSettle(quietMs: Long = 160L, maxWaitMs: Long = 950L) {
+        val start = System.currentTimeMillis()
+        lastUiChangeMs.set(start)
+        while (true) {
+            val now = System.currentTimeMillis()
+            val elapsed = now - start
+            val quietFor = now - lastUiChangeMs.get()
+            if (elapsed >= maxWaitMs) return
+            if (elapsed >= 200L && quietFor >= quietMs) return
+            delay(50L)
+        }
     }
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
