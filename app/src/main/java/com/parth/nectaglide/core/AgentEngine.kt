@@ -17,6 +17,7 @@ import com.parth.nectaglide.data.SecurePrefs
 import com.parth.nectaglide.data.UiElementNode
 import com.parth.nectaglide.overlay.CursorOverlay
 import com.parth.nectaglide.overlay.FloatingHud
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -135,6 +136,14 @@ class AgentEngine private constructor(private val appContext: Context) {
         speak("Paused for protected app")
     }
 
+    private suspend fun captureCleanFrame(capture: ScreenCaptureService): android.graphics.Bitmap? {
+        floatingHud.setTemporarilyHidden(true)
+        delay(35L)
+        val bmp = capture.captureLatestBitmap()
+        floatingHud.setTemporarilyHidden(false)
+        return bmp
+    }
+
     // -------------------------------------------------------------------------
     // MODE 1: ONE-TIME PROMPT MODE (Autonomous with Fancy Cursor)
     // -------------------------------------------------------------------------
@@ -165,7 +174,7 @@ class AgentEngine private constructor(private val appContext: Context) {
                 var lastHash: Long? = null
                 var unchangedCount = 0
 
-                delay(850L)
+                delay(700L)
 
                 for (step in 1..25) {
                     if (!isActive) break
@@ -184,18 +193,28 @@ class AgentEngine private constructor(private val appContext: Context) {
                         return@launch
                     }
 
+                    access.awaitUiSettle(quietMs = 150L, maxWaitMs = 900L)
                     val (sw, sh) = capture.getFullScreenDimensions()
                     val nodes = access.captureUiNodes(sw, sh)
                     latestNodes = nodes
 
-                    val bmp = capture.captureLatestBitmap()
+                    val bmp = captureCleanFrame(capture)
                     var jpeg: ByteArray? = null
                     if (bmp != null) {
                         val hash = capture.computePerceptualHash(bmp)
-                        if (lastHash != null && java.lang.Long.bitCount(lastHash xor hash) <= 3) {
-                            unchangedCount++
-                        } else {
-                            unchangedCount = 0
+                        if (lastHash != null) {
+                            val changed = java.lang.Long.bitCount(lastHash xor hash) > 3
+                            if (!changed) {
+                                unchangedCount++
+                                if (history.isNotEmpty()) {
+                                    history[history.lastIndex] += " -> [NO EFFECT: screen unchanged]"
+                                }
+                            } else {
+                                unchangedCount = 0
+                                if (history.isNotEmpty()) {
+                                    history[history.lastIndex] += " -> [SUCCESS: screen changed]"
+                                }
+                            }
                         }
                         lastHash = hash
                         jpeg = capture.encodeSetOfMarkJpeg(bmp, nodes)
@@ -241,12 +260,17 @@ class AgentEngine private constructor(private val appContext: Context) {
                             statusText = action.reason.ifBlank { action.type }
                         )
                     }
-                    logger.log(AgentMode.ONE_TIME.label, model.id, "Step $step: ${action.type}", action.reason)
+                    logger.log(
+                        AgentMode.ONE_TIME.label,
+                        model.id,
+                        "Step $step: ${action.type}",
+                        "${action.reason} (norm x=${action.x}, y=${action.y}, node=${action.nodeId})"
+                    )
 
                     if (action.type == "done") {
                         speak(action.reason.ifBlank { "Task complete" })
                         updateState { it.copy(statusText = "Done: ${action.reason}") }
-                        delay(1400L)
+                        delay(1200L)
                         emergencyStop("Task completed")
                         return@launch
                     }
@@ -275,11 +299,12 @@ class AgentEngine private constructor(private val appContext: Context) {
 
                     val executedDesc = executeActionWithCursor(action, nodes, access, sw, sh)
                     history.add("Step $step: $executedDesc")
-                    delay(950L)
                 }
 
                 speak("Reached maximum steps")
                 emergencyStop("Finished max steps")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 finishWithError("Task error: ${e.message ?: "Unexpected error"}")
             }
@@ -335,6 +360,8 @@ class AgentEngine private constructor(private val appContext: Context) {
                     scope.launch(Dispatchers.Default) {
                         try {
                             handleLiveToolCall(callId, name, args, sw, sh)
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             logger.log(
                                 AgentMode.SKYDIVE_LIVE.label,
@@ -383,7 +410,7 @@ class AgentEngine private constructor(private val appContext: Context) {
 
                     val access = ActionAccessibilityService.instance ?: continue
                     val cap = ScreenCaptureService.instance ?: continue
-                    val bmp = cap.captureLatestBitmap() ?: continue
+                    val bmp = captureCleanFrame(cap) ?: continue
 
                     val hash = cap.computePerceptualHash(bmp)
                     val changed = lastHash == null || java.lang.Long.bitCount(lastHash!! xor hash) > 3
@@ -403,6 +430,8 @@ class AgentEngine private constructor(private val appContext: Context) {
                         client.sendScreenFrame(jpeg, compactHint)
                     }
                     bmp.recycle()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     logger.log(
                         AgentMode.SKYDIVE_LIVE.label,
@@ -510,7 +539,7 @@ class AgentEngine private constructor(private val appContext: Context) {
         activeJob = scope.launch(Dispatchers.Default) {
             try {
                 val history = mutableListOf<String>()
-                delay(850L)
+                delay(700L)
 
                 for (step in 1..20) {
                     if (!isActive) break
@@ -523,9 +552,10 @@ class AgentEngine private constructor(private val appContext: Context) {
                         return@launch
                     }
 
+                    access.awaitUiSettle(quietMs = 150L, maxWaitMs = 900L)
                     val (sw, sh) = capture.getFullScreenDimensions()
                     val nodes = access.captureUiNodes(sw, sh)
-                    val bmp = capture.captureLatestBitmap()
+                    val bmp = captureCleanFrame(capture)
                     val beforeHash = bmp?.let { capture.computePerceptualHash(it) }
                     val jpeg = bmp?.let {
                         val bytes = capture.encodeSetOfMarkJpeg(it, nodes)
@@ -561,11 +591,20 @@ class AgentEngine private constructor(private val appContext: Context) {
                     }
 
                     val targetNode = action.nodeId?.let { id -> nodes.firstOrNull { it.id == id } }
-                    val gx = targetNode?.centerX?.toFloat() ?: normToPxX(action.x, sw)
-                    val gy = targetNode?.centerY?.toFloat() ?: normToPxY(action.y, sh)
                     val tip = action.reason.ifBlank { targetNode?.label ?: "Tap highlighted area" }
 
-                    cursorOverlay.showGuideTarget(gx, gy, tip)
+                    if (action.type == "swipe") {
+                        val x1 = normToPxX(action.x, sw)
+                        val y1 = normToPxY(action.y, sh)
+                        val x2 = normToPxX(action.x2, sw)
+                        val y2 = normToPxY(action.y2, sh)
+                        cursorOverlay.glideSwipe(x1, y1, x2, y2, "SWIPE: $tip") {}
+                    } else {
+                        val gx = targetNode?.centerX?.toFloat() ?: normToPxX(action.x, sw)
+                        val gy = targetNode?.centerY?.toFloat() ?: normToPxY(action.y, sh)
+                        cursorOverlay.showGuideTarget(gx, gy, tip)
+                    }
+
                     speak(tip)
                     updateState {
                         it.copy(
@@ -575,7 +614,12 @@ class AgentEngine private constructor(private val appContext: Context) {
                             guideInstruction = tip
                         )
                     }
-                    logger.log(AgentMode.LEARN_GUIDE.label, model.id, "Guided step $step", tip)
+                    logger.log(
+                        AgentMode.LEARN_GUIDE.label,
+                        model.id,
+                        "Guided step $step: ${action.type}",
+                        "$tip (norm x=${action.x}, y=${action.y})"
+                    )
 
                     val tapBaseline = ActionAccessibilityService.userTapCounter.get()
                     var waitedMs = 0L
@@ -587,7 +631,7 @@ class AgentEngine private constructor(private val appContext: Context) {
                             continue
                         }
                         if (ActionAccessibilityService.userTapCounter.get() > tapBaseline) {
-                            delay(700L)
+                            delay(450L)
                             break
                         }
                         val checkBmp = capture.captureLatestBitmap()
@@ -595,7 +639,7 @@ class AgentEngine private constructor(private val appContext: Context) {
                             val newHash = capture.computePerceptualHash(checkBmp)
                             checkBmp.recycle()
                             if (java.lang.Long.bitCount(beforeHash xor newHash) > 5) {
-                                delay(500L)
+                                delay(400L)
                                 break
                             }
                         } else {
@@ -609,6 +653,8 @@ class AgentEngine private constructor(private val appContext: Context) {
                 }
 
                 emergencyStop("Guide session complete")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 finishWithError("Guide error: ${e.message ?: "Unexpected crash"}")
             }
@@ -685,7 +731,7 @@ class AgentEngine private constructor(private val appContext: Context) {
             }
             else -> {
                 cursorOverlay.updateBadgeOnly("Waiting...")
-                delay(1200L)
+                delay(1000L)
                 "Waited"
             }
         }
