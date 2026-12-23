@@ -32,7 +32,7 @@ data class ModelSpec(
     val category: ModelCategory,
     val rpmLimit: Int,
     val tpmLimit: Int,
-    val rpdLimit: Int, // Int.MAX_VALUE means Unlimited
+    val rpdLimit: Int,
     val supportsVision: Boolean = true,
     val priority: Int
 )
@@ -60,12 +60,13 @@ data class UiElementNode(
 }
 
 data class AgentAction(
-    val type: String, // tap_node, tap_xy, swipe, type_text, back, home, recents, wait, done, ask_user
+    val type: String, // tap_node, tap_xy, tap_exact, long_press, swipe, scroll_up, scroll_down, scroll_left, scroll_right, type_text, back, home, recents, wait, done, ask_user
     val nodeId: Int? = null,
     val x: Int? = null,
     val y: Int? = null,
     val x2: Int? = null,
     val y2: Int? = null,
+    val durationMs: Long? = null,
     val text: String? = null,
     val reason: String = "",
     val sensitive: Boolean = false
