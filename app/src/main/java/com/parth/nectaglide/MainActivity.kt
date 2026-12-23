@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
 import com.parth.nectaglide.core.ActionAccessibilityService
 import com.parth.nectaglide.core.AgentEngine
 import com.parth.nectaglide.core.ScreenCaptureService
@@ -64,7 +65,11 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            ScreenCaptureService.start(this, result.resultCode, result.data!!)
+            val captureIntent = Intent(this, ScreenCaptureService::class.java).apply {
+                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(ScreenCaptureService.EXTRA_DATA, result.data!!)
+            }
+            ContextCompat.startForegroundService(this, captureIntent)
             Toast.makeText(this, "Screen vision ready!", Toast.LENGTH_SHORT).show()
         } else {
             guidedPermissionChainActive = false
@@ -89,12 +94,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         engine = AgentEngine.getInstance(applicationContext)
 
-        // Start on Setup tab if first launch or missing API key
         selectedTab = if (!engine.prefs.isOnboardingComplete() || engine.prefs.getApiKey().isBlank()) 1 else 0
 
         setContent {
             NectaGlideTheme {
-                // Observe live service flows + resume tick so checks update instantly
                 val accessConnected by ActionAccessibilityService.isConnectedFlow.collectAsState()
                 val captureRunning by ScreenCaptureService.isRunningFlow.collectAsState()
                 @Suppress("UNUSED_EXPRESSION")
@@ -180,7 +183,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         permissionRefreshTick++
-        // Smoothly step to the next missing permission after returning from Android Settings
         if (guidedPermissionChainActive) {
             val next = PermissionHelper.nextMissing(PermissionHelper.getStatus(this))
             if (next == null) {
