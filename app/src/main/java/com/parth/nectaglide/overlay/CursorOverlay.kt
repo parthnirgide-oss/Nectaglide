@@ -22,14 +22,10 @@ import com.parth.nectaglide.data.CursorStyle
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.sin
 
-/**
- * Full-screen pass-through overlay rendering:
- *  1) Animated cyber-neon cursor with motion trail, click shockwave ripple & action tag
- *     (visible during One-Time Prompt and Skydive Interactive modes).
- *  2) Learn / Guide pulsing halo, pointing arrow, and floating tooltip bubble.
- */
 class CursorOverlay(private val context: Context) {
 
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -81,7 +77,6 @@ class CursorOverlay(private val context: Context) {
         }
     }
 
-    /** Smoothly glides cursor to (targetX, targetY), flashes a click ripple, and invokes [onAtTarget]. */
     suspend fun glideAndClick(
         targetX: Float,
         targetY: Float,
@@ -97,12 +92,7 @@ class CursorOverlay(private val context: Context) {
                     if (cont.isActive) cont.resume(Unit)
                     return@post
                 }
-                view.animateMoveTo(
-                    tx = targetX,
-                    ty = targetY,
-                    badge = badge,
-                    durationMs = 420L
-                ) {
+                view.animateMoveTo(targetX, targetY, badge, 400L) {
                     view.triggerClickRipple()
                     onAtTarget()
                     mainHandler.postDelayed({
@@ -113,7 +103,33 @@ class CursorOverlay(private val context: Context) {
         }
     }
 
-    /** Smoothly glides cursor along a swipe trajectory from (x1, y1) to (x2, y2). */
+    suspend fun glideLongPress(
+        targetX: Float,
+        targetY: Float,
+        durationMs: Long,
+        badge: String,
+        onAtTarget: () -> Unit
+    ) {
+        show()
+        suspendCancellableCoroutine<Unit> { cont ->
+            mainHandler.post {
+                val view = canvasView
+                if (view == null) {
+                    onAtTarget()
+                    if (cont.isActive) cont.resume(Unit)
+                    return@post
+                }
+                view.animateMoveTo(targetX, targetY, badge, 360L) {
+                    view.triggerClickRipple()
+                    onAtTarget()
+                    mainHandler.postDelayed({
+                        if (cont.isActive) cont.resume(Unit)
+                    }, durationMs.coerceIn(450L, 1800L))
+                }
+            }
+        }
+    }
+
     suspend fun glideSwipe(
         x1: Float,
         y1: Float,
@@ -134,7 +150,7 @@ class CursorOverlay(private val context: Context) {
                 view.animateMoveTo(x1, y1, badge, 260L) {
                     view.triggerClickRipple()
                     onStartSwipe()
-                    view.animateMoveTo(x2, y2, badge, 460L) {
+                    view.animateMoveTo(x2, y2, badge, 480L) {
                         if (cont.isActive) cont.resume(Unit)
                     }
                 }
@@ -142,11 +158,19 @@ class CursorOverlay(private val context: Context) {
         }
     }
 
-    /** Shows a pulsing halo + arrow + tooltip for Learn / Guide Mode (no auto-click). */
+    /** Learn / Guide Mode pulsing halo + arrow for tap targets. */
     fun showGuideTarget(x: Float, y: Float, tooltip: String) {
         show()
         mainHandler.post {
             canvasView?.setGuideTarget(x, y, tooltip)
+        }
+    }
+
+    /** Dedicated directional swipe ribbon for Learn / Guide Mode scrolling/swiping. */
+    fun showGuideScroll(x1: Float, y1: Float, x2: Float, y2: Float, tooltip: String) {
+        show()
+        mainHandler.post {
+            canvasView?.setGuideScroll(x1, y1, x2, y2, tooltip)
         }
     }
 
@@ -176,8 +200,11 @@ class CursorOverlay(private val context: Context) {
         private var rippleActive = false
 
         private var guideActive = false
+        private var guideIsScroll = false
         private var guideX = 0f
         private var guideY = 0f
+        private var guideX2 = 0f
+        private var guideY2 = 0f
         private var guideTooltip = ""
         private var guidePulse = 0f
 
@@ -219,6 +246,7 @@ class CursorOverlay(private val context: Context) {
             color = Color.parseColor("#00F0FF")
             style = Paint.Style.STROKE
             strokeWidth = 7f
+            strokeCap = Paint.Cap.ROUND
         }
         private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#E60B1020")
@@ -317,13 +345,32 @@ class CursorOverlay(private val context: Context) {
             cursorVisible = false
             trailPoints.clear()
             guideActive = true
+            guideIsScroll = false
             guideX = x
             guideY = y
             guideTooltip = tooltip.take(54)
 
+            startGuideAnimator()
+        }
+
+        fun setGuideScroll(x1: Float, y1: Float, x2: Float, y2: Float, tooltip: String) {
+            cursorVisible = false
+            trailPoints.clear()
+            guideActive = true
+            guideIsScroll = true
+            guideX = x1
+            guideY = y1
+            guideX2 = x2
+            guideY2 = y2
+            guideTooltip = tooltip.take(54)
+
+            startGuideAnimator()
+        }
+
+        private fun startGuideAnimator() {
             guideAnimator?.cancel()
             guideAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 1100L
+                duration = 1200L
                 repeatCount = ValueAnimator.INFINITE
                 repeatMode = ValueAnimator.RESTART
                 addUpdateListener {
@@ -351,7 +398,15 @@ class CursorOverlay(private val context: Context) {
             getLocationOnScreen(winLoc)
 
             if (guideActive) {
-                drawGuideOverlay(canvas, toLocalX(guideX), toLocalY(guideY))
+                if (guideIsScroll) {
+                    drawGuideScrollOverlay(
+                        canvas,
+                        toLocalX(guideX), toLocalY(guideY),
+                        toLocalX(guideX2), toLocalY(guideY2)
+                    )
+                } else {
+                    drawGuideOverlay(canvas, toLocalX(guideX), toLocalY(guideY))
+                }
                 return
             }
 
@@ -360,7 +415,6 @@ class CursorOverlay(private val context: Context) {
             val lx = toLocalX(curX)
             val ly = toLocalY(curY)
 
-            // 1. Glowing motion trail
             if (trailEnabled && trailPoints.size > 1) {
                 val total = trailPoints.size
                 for (i in 1 until total) {
@@ -370,16 +424,13 @@ class CursorOverlay(private val context: Context) {
                     purpleStroke.alpha = (ratio * 185).toInt()
                     purpleStroke.strokeWidth = 3f + ratio * 11f
                     canvas.drawLine(
-                        toLocalX(p0.first),
-                        toLocalY(p0.second),
-                        toLocalX(p1.first),
-                        toLocalY(p1.second),
+                        toLocalX(p0.first), toLocalY(p0.second),
+                        toLocalX(p1.first), toLocalY(p1.second),
                         purpleStroke
                     )
                 }
             }
 
-            // 2. Click shockwave ripple centered strictly on tap coordinate (lx, ly)
             if (rippleActive) {
                 val radius1 = 18f + rippleProgress * 92f
                 val alpha1 = ((1f - rippleProgress) * 240).toInt().coerceIn(0, 255)
@@ -394,14 +445,12 @@ class CursorOverlay(private val context: Context) {
                 canvas.drawCircle(lx, ly, radius2, ripplePaint)
             }
 
-            // 3. Fancy Cursor graphic (tip locked at exact lx, ly)
             when (cursorStyle) {
                 CursorStyle.CYBER_NEON -> drawCyberNeonBlade(canvas, lx, ly)
                 CursorStyle.STEALTH_DOT -> drawStealthDot(canvas, lx, ly)
                 CursorStyle.CROSSHAIR -> drawTacticalCrosshair(canvas, lx, ly)
             }
 
-            // 4. Floating action tag next to cursor
             if (badgeText.isNotBlank()) {
                 drawTooltipBubble(canvas, lx + 46f, ly + 58f, badgeText)
             }
@@ -489,6 +538,36 @@ class CursorOverlay(private val context: Context) {
             if (guideTooltip.isNotBlank()) {
                 val bubbleY = if (gy > height * 0.25f) gy - 190f else gy + 86f
                 drawTooltipBubble(canvas, gx, bubbleY, "TAP HERE: $guideTooltip", centered = true)
+            }
+        }
+
+        private fun drawGuideScrollOverlay(canvas: Canvas, x1: Float, y1: Float, x2: Float, y2: Float) {
+            // Faint track ribbon
+            guideStrokePaint.color = Color.parseColor("#6600F0FF")
+            guideStrokePaint.strokeWidth = 26f
+            canvas.drawLine(x1, y1, x2, y2, guideStrokePaint)
+
+            // Animated sliding orb along path
+            val ox = x1 + (x2 - x1) * guidePulse
+            val oy = y1 + (y2 - y1) * guidePulse
+            glowPaint.color = Color.parseColor("#AA00F0FF")
+            canvas.drawCircle(ox, oy, 30f, glowPaint)
+            canvas.drawCircle(ox, oy, 14f, corePaint)
+
+            // Arrowhead at destination (x2, y2)
+            val angle = atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())
+            val headLen = 36f
+            val a1 = angle + Math.toRadians(150.0)
+            val a2 = angle - Math.toRadians(150.0)
+            guideStrokePaint.color = Color.parseColor("#00F0FF")
+            guideStrokePaint.strokeWidth = 9f
+            canvas.drawLine(x2, y2, x2 + (cos(a1) * headLen).toFloat(), y2 + (sin(a1) * headLen).toFloat(), guideStrokePaint)
+            canvas.drawLine(x2, y2, x2 + (cos(a2) * headLen).toFloat(), y2 + (sin(a2) * headLen).toFloat(), guideStrokePaint)
+
+            if (guideTooltip.isNotBlank()) {
+                val midX = (x1 + x2) / 2f
+                val midY = ((y1 + y2) / 2f) - 110f
+                drawTooltipBubble(canvas, midX, midY, "SWIPE: $guideTooltip", centered = true)
             }
         }
 
