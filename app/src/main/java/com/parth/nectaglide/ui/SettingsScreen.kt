@@ -45,6 +45,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -52,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -89,6 +93,7 @@ fun SettingsScreen(engine: AgentEngine) {
     var cursorTrail by remember { mutableStateOf(engine.prefs.isCursorTrailEnabled()) }
     var sensitiveConfirm by remember { mutableStateOf(engine.prefs.isSensitiveConfirmEnabled()) }
     var voiceFeedback by remember { mutableStateOf(engine.prefs.isVoiceFeedbackEnabled()) }
+    var micThreshold by remember { mutableFloatStateOf(engine.prefs.getMicSensitivityThreshold()) }
     var blocklist by remember { mutableStateOf(engine.prefs.getBlocklist().sorted()) }
     var newPkg by remember { mutableStateOf("") }
     var quotaRefreshTick by remember { mutableIntStateOf(0) }
@@ -227,7 +232,6 @@ fun SettingsScreen(engine: AgentEngine) {
                 }
             }
 
-            // Read tick so UI updates on reset
             @Suppress("UNUSED_EXPRESSION")
             quotaRefreshTick
             ModelRouter.ALL_MODELS.forEach { spec ->
@@ -249,7 +253,7 @@ fun SettingsScreen(engine: AgentEngine) {
             }
         }
 
-        // 3. CURSOR STYLE & VOICE
+        // 3. CURSOR STYLE, VOICE & MIC SENSITIVITY
         SectionCard(title = "Cursor Style & Feedback", icon = Icons.Default.Info, accent = NectaColors.NeonCyan) {
             Text("Animated Cursor Theme (One-Time & Skydive Modes):", color = NectaColors.TextSecondary, fontSize = 12.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -288,6 +292,31 @@ fun SettingsScreen(engine: AgentEngine) {
                     voiceFeedback = it
                     engine.prefs.setVoiceFeedbackEnabled(it)
                 }
+            )
+
+            HorizontalDivider(color = NectaColors.BorderSubtle)
+            Text(
+                "Skydive Mic Barge-In Sensitivity (RMS: ${micThreshold.toInt()})",
+                color = NectaColors.TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp
+            )
+            Text(
+                "Lower = interrupts easier • Higher = ignores louder speaker echo",
+                color = NectaColors.TextSecondary,
+                fontSize = 11.sp
+            )
+            Slider(
+                value = micThreshold,
+                onValueChange = {
+                    micThreshold = it
+                    engine.prefs.setMicSensitivityThreshold(it)
+                },
+                valueRange = 400f..4500f,
+                colors = SliderDefaults.colors(
+                    thumbColor = NectaColors.NeonCyan,
+                    activeTrackColor = NectaColors.NeonCyan
+                )
             )
         }
 
@@ -390,6 +419,24 @@ fun SettingsScreen(engine: AgentEngine) {
                     Spacer(Modifier.width(4.dp))
                     Text("Import JSON", color = NectaColors.NeonPurple, fontSize = 12.sp)
                 }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    val fmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                    val text = logs.joinToString("\n") {
+                        "${fmt.format(Date(it.timestampMs))} [${it.mode} / ${it.modelId}] ${it.summary} — ${it.detail}"
+                    }.ifBlank { "No logs yet." }
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("nectaglide_logs", text))
+                    Toast.makeText(context, "Action logs copied!", Toast.LENGTH_SHORT).show()
+                },
+                border = BorderStroke(1.dp, NectaColors.SuccessGreen),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.ContentCopy, null, tint = NectaColors.SuccessGreen, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Copy Action Logs", color = NectaColors.SuccessGreen, fontSize = 12.sp)
             }
 
             Row(
@@ -507,6 +554,7 @@ fun SettingsScreen(engine: AgentEngine) {
                         cursorTrail = engine.prefs.isCursorTrailEnabled()
                         sensitiveConfirm = engine.prefs.isSensitiveConfirmEnabled()
                         voiceFeedback = engine.prefs.isVoiceFeedbackEnabled()
+                        micThreshold = engine.prefs.getMicSensitivityThreshold()
                         blocklist = engine.prefs.getBlocklist().sorted()
                         engine.syncVisualSettings()
                         Toast.makeText(context, "Settings imported!", Toast.LENGTH_SHORT).show()
@@ -530,7 +578,7 @@ fun SettingsScreen(engine: AgentEngine) {
 @Composable
 private fun SectionCard(
     title: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     accent: Color,
     content: @Composable () -> Unit
 ) {
