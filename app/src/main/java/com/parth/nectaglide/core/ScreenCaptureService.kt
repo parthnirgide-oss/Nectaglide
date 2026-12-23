@@ -57,8 +57,8 @@ class ScreenCaptureService : Service() {
 
     private var fullScreenWidth = 1080
     private var fullScreenHeight = 2400
-    private var captureWidth = 720
-    private var captureHeight = 1600
+    private var captureWidth = 900
+    private var captureHeight = 2000
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -110,9 +110,10 @@ class ScreenCaptureService : Service() {
         }
 
         val dm = resources.displayMetrics
-        val scale = (720f / fullScreenWidth.toFloat()).coerceAtMost(1f)
-        captureWidth = (fullScreenWidth * scale).toInt().coerceAtLeast(360)
-        captureHeight = (fullScreenHeight * scale).toInt().coerceAtLeast(640)
+        // Higher resolution capture (up to 900px wide) so tiny buttons/text stay sharp
+        val scale = (900f / fullScreenWidth.toFloat()).coerceAtMost(1f)
+        captureWidth = (fullScreenWidth * scale).toInt().coerceAtLeast(480)
+        captureHeight = (fullScreenHeight * scale).toInt().coerceAtLeast(800)
 
         handlerThread = HandlerThread("NectaGlideCapture").apply { start() }
         handler = Handler(handlerThread!!.looper)
@@ -146,9 +147,7 @@ class ScreenCaptureService : Service() {
 
     fun getFullScreenDimensions(): Pair<Int, Int> = fullScreenWidth to fullScreenHeight
 
-    /**
-     * Drains any buffered older images and grabs the freshest available frame.
-     */
+    /** Drains buffered older images and returns the freshest available frame. */
     fun captureLatestBitmap(): Bitmap? {
         val reader = imageReader ?: return null
         return try {
@@ -186,20 +185,48 @@ class ScreenCaptureService : Service() {
         }
     }
 
+    /**
+     * Stamps Set-of-Mark boxes, a faint 0..1000 coordinate ruler along edges (helps chess/Colab),
+     * and an optional last-tap crosshair marker so Gemini sees where its previous click landed.
+     */
     fun encodeSetOfMarkJpeg(
         source: Bitmap,
         nodes: List<UiElementNode>,
-        quality: Int = 76
+        quality: Int = 85,
+        lastTapX: Float? = null,
+        lastTapY: Float? = null
     ): ByteArray {
         val annotated = source.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(annotated)
         val sx = annotated.width.toFloat() / fullScreenWidth.toFloat()
         val sy = annotated.height.toFloat() / fullScreenHeight.toFloat()
 
+        // 1. Faint 0..1000 edge ruler ticks
+        val rulerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#88FFFFFF")
+            strokeWidth = 1.5f
+        }
+        val rulerTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#AA00F0FF")
+            textSize = 14f
+            isFakeBoldText = true
+        }
+        for (tick in 100..900 step 100) {
+            val rx = (tick / 1000f) * annotated.width
+            val ry = (tick / 1000f) * annotated.height
+            canvas.drawLine(rx, 0f, rx, 10f, rulerPaint)
+            canvas.drawLine(0f, ry, 10f, ry, rulerPaint)
+            if (tick % 200 == 0) {
+                canvas.drawText("$tick", rx - 12f, 24f, rulerTextPaint)
+                canvas.drawText("$tick", 14f, ry + 5f, rulerTextPaint)
+            }
+        }
+
+        // 2. Set-of-Mark boxes
         val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#CC00F0FF")
+            color = Color.parseColor("#BB00F0FF")
             style = Paint.Style.STROKE
-            strokeWidth = 2.4f
+            strokeWidth = 2.2f
         }
         val tagBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#E60B1020")
@@ -225,9 +252,35 @@ class ScreenCaptureService : Service() {
             canvas.drawText(label, tagRect.left + 4f, tagRect.bottom - 5f, tagTextPaint)
         }
 
+        // 3. Subtle last-tap crosshair marker (red/pink)
+        if (lastTapX != null && lastTapY != null) {
+            val mx = (lastTapX * sx).coerceIn(0f, annotated.width.toFloat())
+            val my = (lastTapY * sy).coerceIn(0f, annotated.height.toFloat())
+            val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#CCFF2E63")
+                style = Paint.Style.STROKE
+                strokeWidth = 3f
+            }
+            canvas.drawCircle(mx, my, 12f, markerPaint)
+            canvas.drawLine(mx - 18f, my, mx + 18f, my, markerPaint)
+            canvas.drawLine(mx, my - 18f, mx, my + 18f, markerPaint)
+        }
+
         val out = ByteArrayOutputStream()
         annotated.compress(Bitmap.CompressFormat.JPEG, quality, out)
         annotated.recycle()
+        return out.toByteArray()
+    }
+
+    /** Creates a compact thumbnail for older history steps (deleted when session ends). */
+    fun encodeThumbnailJpeg(source: Bitmap, maxWidth: Int = 420, quality: Int = 45): ByteArray {
+        val scale = (maxWidth.toFloat() / source.width.toFloat()).coerceAtMost(1f)
+        val tw = (source.width * scale).toInt().coerceAtLeast(160)
+        val th = (source.height * scale).toInt().coerceAtLeast(280)
+        val thumb = Bitmap.createScaledBitmap(source, tw, th, true)
+        val out = ByteArrayOutputStream()
+        thumb.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        thumb.recycle()
         return out.toByteArray()
     }
 
