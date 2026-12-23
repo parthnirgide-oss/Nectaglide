@@ -76,10 +76,6 @@ class ActionAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
-    /**
-     * Event-driven UI settle wait: returns once no content/window changes occur for [quietMs],
-     * or when [maxWaitMs] elapses. Avoids grabbing stale mid-animation frames.
-     */
     suspend fun awaitUiSettle(quietMs: Long = 160L, maxWaitMs: Long = 950L) {
         val start = System.currentTimeMillis()
         lastUiChangeMs.set(start)
@@ -177,7 +173,25 @@ class ActionAccessibilityService : AccessibilityService() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 if (cont.isActive) cont.resume(true)
             }
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                if (cont.isActive) cont.resume(false)
+            }
+        }, null)
 
+        if (!dispatched && cont.isActive) cont.resume(false)
+    }
+
+    suspend fun performLongPress(x: Float, y: Float, durationMs: Long = 650L): Boolean = suspendCancellableCoroutine { cont ->
+        val safeX = x.coerceAtLeast(1f)
+        val safeY = y.coerceAtLeast(1f)
+        val path = Path().apply { moveTo(safeX, safeY) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(450L, 1800L))
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+        val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                if (cont.isActive) cont.resume(true)
+            }
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 if (cont.isActive) cont.resume(false)
             }
@@ -191,20 +205,19 @@ class ActionAccessibilityService : AccessibilityService() {
         y1: Float,
         x2: Float,
         y2: Float,
-        durationMs: Long = 480L
+        durationMs: Long = 520L
     ): Boolean = suspendCancellableCoroutine { cont ->
         val path = Path().apply {
             moveTo(x1.coerceAtLeast(1f), y1.coerceAtLeast(1f))
             lineTo(x2.coerceAtLeast(1f), y2.coerceAtLeast(1f))
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(150L, 1200L))
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(180L, 1200L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
         val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 if (cont.isActive) cont.resume(true)
             }
-
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 if (cont.isActive) cont.resume(false)
             }
