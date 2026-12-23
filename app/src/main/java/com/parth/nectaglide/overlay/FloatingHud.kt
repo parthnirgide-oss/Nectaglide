@@ -4,15 +4,14 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.parth.nectaglide.data.AgentRunState
@@ -21,8 +20,9 @@ import com.parth.nectaglide.data.PendingConfirmation
 import kotlin.math.abs
 
 /**
- * Draggable dark-neon floating mini-HUD pill (Active Model, Step Status, Pause/Resume, Red STOP)
- * with collapsible edge-bubble mode AND an on-screen Sensitive Action Confirmation modal.
+ * Draggable Floating HUD anchored near the bottom-left edge so it stays clear of
+ * top app bars (YouTube Search, back buttons) and supports temporary invisibility
+ * strictly during screenshot capture so Gemini never sees or taps its own overlay.
  */
 class FloatingHud(
     private val context: Context,
@@ -32,126 +32,90 @@ class FloatingHud(
 
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val density = context.resources.displayMetrics.density
 
-    private var hudRoot: LinearLayout? = null
+    private var hudView: LinearLayout? = null
     private var hudParams: WindowManager.LayoutParams? = null
-    private var dotView: View? = null
-    private var modelTextView: TextView? = null
-    private var statusTextView: TextView? = null
-    private var pauseBtn: TextView? = null
-    private var expandedGroup: LinearLayout? = null
-    private var collapsed = false
-    private var hudVisible = false
+    private var statusTv: TextView? = null
+    private var metaTv: TextView? = null
+    private var pauseBtn: Button? = null
+    private var isShown = false
 
-    private var confirmRoot: LinearLayout? = null
+    private var confirmView: LinearLayout? = null
 
-    private fun dp(v: Int): Int = (v * density).toInt()
+    private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
 
     @SuppressLint("ClickableViewAccessibility")
     fun show() {
         mainHandler.post {
-            if (hudVisible) return@post
+            if (isShown) return@post
 
-            val container = LinearLayout(context).apply {
+            val root = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(12), dp(8), dp(10), dp(8))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#EB0B1020"))
-                    cornerRadius = dp(28).toFloat()
-                    setStroke(dp(1), Color.parseColor("#9900F0FF"))
+                    setColor(Color.parseColor("#E60B1020"))
+                    cornerRadius = dp(24).toFloat()
+                    setStroke(dp(1), Color.parseColor("#AA00F0FF"))
                 }
-                elevation = dp(10).toFloat()
+                elevation = 16f
             }
 
-            // Pulse dot (tap to collapse/expand pill)
-            val dot = View(context).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(12), dp(12)).apply {
-                    marginEnd = dp(8)
-                }
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#00F0FF"))
-                }
-            }
-            dotView = dot
-
-            // Text stack (Model + current step)
             val infoCol = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(dp(155), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = dp(8)
-                }
+                layoutParams = LinearLayout.LayoutParams(dp(168), LinearLayout.LayoutParams.WRAP_CONTENT)
             }
 
-            val modelTv = TextView(context).apply {
+            metaTv = TextView(context).apply {
                 text = "NectaGlide • Auto"
                 setTextColor(Color.parseColor("#00F0FF"))
-                textSize = 11f
-                typeface = Typeface.DEFAULT_BOLD
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
+                textSize = 10.5f
+                isSingleLine = true
             }
-            modelTextView = modelTv
-
-            val statusTv = TextView(context).apply {
-                text = "Starting..."
+            statusTv = TextView(context).apply {
+                text = "Ready"
                 setTextColor(Color.WHITE)
                 textSize = 12f
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
+                isSingleLine = true
             }
-            statusTextView = statusTv
-
-            infoCol.addView(modelTv)
+            infoCol.addView(metaTv)
             infoCol.addView(statusTv)
 
-            // Pause / Resume button
-            val pause = TextView(context).apply {
+            pauseBtn = Button(context).apply {
                 text = "PAUSE"
-                setTextColor(Color.parseColor("#FFE066"))
-                textSize = 11f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(10), dp(6), dp(10), dp(6))
+                textSize = 10f
+                setTextColor(Color.parseColor("#0B1020"))
+                setPadding(dp(10), dp(2), dp(10), dp(2))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#33FFE066"))
-                    cornerRadius = dp(16).toFloat()
-                    setStroke(dp(1), Color.parseColor("#88FFE066"))
+                    setColor(Color.parseColor("#00F0FF"))
+                    cornerRadius = dp(14).toFloat()
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(6) }
+                    dp(32)
+                ).apply { marginStart = dp(8) }
                 setOnClickListener { onPauseToggle() }
             }
-            pauseBtn = pause
 
-            // Bright Red Emergency STOP button
-            val stop = TextView(context).apply {
+            val stopBtn = Button(context).apply {
                 text = "STOP"
+                textSize = 10f
                 setTextColor(Color.WHITE)
-                textSize = 11f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(11), dp(6), dp(11), dp(6))
+                setPadding(dp(10), dp(2), dp(10), dp(2))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#E51A3C"))
-                    cornerRadius = dp(16).toFloat()
+                    setColor(Color.parseColor("#FF2E63"))
+                    cornerRadius = dp(14).toFloat()
                 }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(32)
+                ).apply { marginStart = dp(6) }
                 setOnClickListener { onEmergencyStop() }
             }
 
-            val group = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(infoCol)
-                addView(pause)
-                addView(stop)
-            }
-            expandedGroup = group
-
-            container.addView(dot)
-            container.addView(group)
+            root.addView(infoCol)
+            root.addView(pauseBtn)
+            root.addView(stopBtn)
 
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -161,19 +125,18 @@ class FloatingHud(
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             ).apply {
-                gravity = Gravity.TOP or Gravity.START
+                gravity = Gravity.BOTTOM or Gravity.START
                 x = dp(14)
-                y = dp(76)
+                y = dp(78) // Sits safely above the 3-button nav bar and away from top search bars
             }
 
-            // Drag & tap-to-collapse handler on the pill container
             var initX = 0
             var initY = 0
             var touchX = 0f
             var touchY = 0f
             var moved = false
 
-            container.setOnTouchListener { _, event ->
+            root.setOnTouchListener { _, event ->
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         initX = params.x
@@ -185,166 +148,145 @@ class FloatingHud(
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dx = (event.rawX - touchX).toInt()
-                        val dy = (event.rawY - touchY).toInt()
-                        if (abs(dx) > 6 || abs(dy) > 6) {
-                            moved = true
-                            params.x = initX + dx
-                            params.y = initY + dy
-                            runCatching { wm.updateViewLayout(container, params) }
-                        }
+                        val dy = (touchY - event.rawY).toInt()
+                        if (abs(dx) > 6 || abs(dy) > 6) moved = true
+                        params.x = initX + dx
+                        params.y = initY + dy
+                        runCatching { wm.updateViewLayout(root, params) }
                         true
                     }
-                    MotionEvent.ACTION_UP -> {
-                        if (!moved) {
-                            collapsed = !collapsed
-                            group.visibility = if (collapsed) View.GONE else View.VISIBLE
-                        }
-                        true
-                    }
-                    else -> false
+                    else -> moved
                 }
             }
 
             runCatching {
-                wm.addView(container, params)
-                hudRoot = container
+                wm.addView(root, params)
+                hudView = root
                 hudParams = params
-                hudVisible = true
+                isShown = true
             }
+        }
+    }
+
+    /** Temporarily hides the HUD during screenshot capture so Gemini never sees/taps it. */
+    fun setTemporarilyHidden(hidden: Boolean) {
+        mainHandler.post {
+            hudView?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
         }
     }
 
     fun update(state: AgentUiState) {
         mainHandler.post {
-            if (!hudVisible) return@post
-            modelTextView?.text = "${state.activeMode.label.substringBefore(' ')} •${state.activeModel}"
-            statusTextView?.text = state.statusText
-
             val isPaused = state.runState == AgentRunState.PAUSED
+            metaTv?.text = if (isPaused) "PAUSED • ${state.activeMode.label}" else "${state.activeMode.label} • ${state.activeModel}"
+            metaTv?.setTextColor(Color.parseColor(if (isPaused) "#FBBF24" else "#00F0FF"))
+            statusTv?.text = state.statusText
             pauseBtn?.text = if (isPaused) "RESUME" else "PAUSE"
-
-            val dotColor = when (state.runState) {
-                AgentRunState.RUNNING -> "#00F0FF"
-                AgentRunState.PAUSED -> "#FFE066"
-                AgentRunState.WAITING_USER -> "#A855F7"
-                AgentRunState.ERROR -> "#FF2E63"
-                AgentRunState.IDLE -> "#64748B"
+            pauseBtn?.background = GradientDrawable().apply {
+                setColor(Color.parseColor(if (isPaused) "#FBBF24" else "#00F0FF"))
+                cornerRadius = dp(14).toFloat()
             }
-            (dotView?.background as? GradientDrawable)?.setColor(Color.parseColor(dotColor))
         }
     }
 
     fun showConfirmation(pending: PendingConfirmation) {
         mainHandler.post {
-            dismissConfirmationInternal()
+            dismissConfirmation()
 
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(20), dp(18), dp(20), dp(18))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#F50D1326"))
+                    setColor(Color.parseColor("#F50B1020"))
                     cornerRadius = dp(20).toFloat()
                     setStroke(dp(2), Color.parseColor("#FF2E63"))
                 }
-                elevation = dp(16).toFloat()
+                elevation = 24f
             }
 
             val title = TextView(context).apply {
-                text = "Sensitive Action Check"
-                setTextColor(Color.parseColor("#FF5C7A"))
+                text = "Confirm Sensitive Action"
+                setTextColor(Color.parseColor("#FF2E63"))
                 textSize = 16f
-                typeface = Typeface.DEFAULT_BOLD
+                paint.isFakeBoldText = true
             }
-
-            val body = TextView(context).apply {
+            val desc = TextView(context).apply {
                 text = pending.description
                 setTextColor(Color.WHITE)
-                textSize = 14f
-                setPadding(0, dp(8), 0, dp(16))
+                textSize = 13.5f
+                setPadding(0, dp(8), 0, dp(14))
             }
 
             val btnRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.END
             }
-
-            val denyBtn = TextView(context).apply {
-                text = "CANCEL"
-                setTextColor(Color.parseColor("#CBD5E1"))
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(16), dp(10), dp(16), dp(10))
+            val cancelBtn = Button(context).apply {
+                text = "Cancel"
+                setTextColor(Color.WHITE)
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#243047"))
+                    setColor(Color.parseColor("#33FFFFFF"))
+                    cornerRadius = dp(12).toFloat()
+                }
+                setOnClickListener {
+                    dismissConfirmation()
+                    pending.onDecision(false)
+                }
+            }
+            val allowBtn = Button(context).apply {
+                text = "Allow Once"
+                setTextColor(Color.parseColor("#0B1020"))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#00F0FF"))
                     cornerRadius = dp(12).toFloat()
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(10) }
+                ).apply { marginStart = dp(10) }
                 setOnClickListener {
-                    dismissConfirmationInternal()
-                    pending.onDecision(false)
-                }
-            }
-
-            val allowBtn = TextView(context).apply {
-                text = "ALLOW ACTION"
-                setTextColor(Color.parseColor("#070A12"))
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(16), dp(10), dp(16), dp(10))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#00F0FF"))
-                    cornerRadius = dp(12).toFloat()
-                }
-                setOnClickListener {
-                    dismissConfirmationInternal()
+                    dismissConfirmation()
                     pending.onDecision(true)
                 }
             }
-
-            btnRow.addView(denyBtn)
+            btnRow.addView(cancelBtn)
             btnRow.addView(allowBtn)
+
             card.addView(title)
-            card.addView(body)
+            card.addView(desc)
             card.addView(btnRow)
 
             val params = WindowManager.LayoutParams(
                 (context.resources.displayMetrics.widthPixels * 0.88f).toInt(),
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.CENTER
-                dimAmount = 0.45f
             }
 
             runCatching {
                 wm.addView(card, params)
-                confirmRoot = card
+                confirmView = card
             }
         }
     }
 
     fun dismissConfirmation() {
-        mainHandler.post { dismissConfirmationInternal() }
-    }
-
-    private fun dismissConfirmationInternal() {
-        runCatching { confirmRoot?.let { wm.removeView(it) } }
-        confirmRoot = null
+        mainHandler.post {
+            confirmView?.let { runCatching { wm.removeView(it) } }
+            confirmView = null
+        }
     }
 
     fun hide() {
         mainHandler.post {
-            dismissConfirmationInternal()
-            if (!hudVisible) return@post
-            runCatching { hudRoot?.let { wm.removeView(it) } }
-            hudRoot = null
-            hudVisible = false
-            collapsed = false
+            dismissConfirmation()
+            if (!isShown) return@post
+            runCatching { hudView?.let { wm.removeView(it) } }
+            hudView = null
+            isShown = false
         }
     }
 }
