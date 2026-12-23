@@ -30,10 +30,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
-/**
- * Skydive-style continuous bidirectional audio + screen + tool-calling WebSocket client
- * with hybrid half-duplex echo suppression + sustained speech barge-in gate.
- */
 class GeminiLiveClient(
     private val router: ModelRouter,
     private val quota: QuotaTracker,
@@ -71,6 +67,10 @@ class GeminiLiveClient(
     private val paused = AtomicBoolean(false)
     private val setupComplete = AtomicBoolean(false)
     private val failedModels = mutableSetOf<String>()
+
+    fun isModelSpeaking(): Boolean {
+        return audioQueue.isNotEmpty() || (System.currentTimeMillis() - lastAudioPlayMs) < 400L
+    }
 
     fun start(screenWidth: Int, screenHeight: Int) {
         if (running.getAndSet(true)) return
@@ -142,11 +142,21 @@ class GeminiLiveClient(
 
     fun setPaused(isPaused: Boolean) {
         paused.set(isPaused)
-        if (isPaused) audioQueue.clear()
+        if (isPaused) flushAudioImmediately()
+    }
+
+    private fun flushAudioImmediately() {
+        audioQueue.clear()
+        runCatching {
+            audioTrack?.pause()
+            audioTrack?.flush()
+            audioTrack?.play()
+        }
     }
 
     fun sendScreenFrame(jpegBytes: ByteArray, uiHint: String = "") {
-        if (!running.get() || paused.get() || !setupComplete.get()) return
+        // Don't spam frames while the model is mid-sentence (prevents repeating speech)
+        if (!running.get() || paused.get() || !setupComplete.get() || isModelSpeaking()) return
         val ws = webSocket ?: return
 
         val videoMsg = JSONObject().apply {
@@ -235,6 +245,9 @@ class GeminiLiveClient(
         }
 
         obj.optJSONObject("serverContent")?.let { sc ->
+            if (sc.optBoolean("interrupted", false)) {
+                flushAudioImmediately()
+            }
             sc.optJSONObject("outputTranscription")?.optString("text")?.let { tr ->
                 if (tr.isNotBlank()) callbacks.onTranscript(tr)
             }
@@ -268,7 +281,7 @@ class GeminiLiveClient(
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(4800)
-            val bufferSize = maxOf(minBuf * 4, sampleRate * 2 * 2) // 2-second buffer
+            val bufferSize = maxOf(minBuf * 4, sampleRate * 2 * 2)
 
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -294,7 +307,7 @@ class GeminiLiveClient(
             audioPlayJob?.cancel()
             audioPlayJob = scope.launch(Dispatchers.IO) {
                 while (isActive && running.get()) {
-                    val chunk = audioQueue.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                    val chunk = audioQueue.poll(150, TimeUnit.MILLISECONDS) ?: continue
                     if (!paused.get()) {
                         runCatching {
                             lastAudioPlayMs = System.currentTimeMillis()
@@ -351,22 +364,24 @@ class GeminiLiveClient(
             record.startRecording()
 
             micJob = scope.launch {
-                val buffer = ByteArray(3200) // ~100ms per chunk at 16kHz PCM16
+                val buffer = ByteArray(3200)
                 var consecutiveLoudFrames = 0
                 while (isActive && running.get()) {
                     val read = record.read(buffer, 0, buffer.size)
                     if (read > 0 && !paused.get() && setupComplete.get()) {
-                        val speakerActive = (System.currentTimeMillis() - lastAudioPlayMs) < 550L || audioQueue.isNotEmpty()
-                        val shouldSend: Boolean = if (speakerActive) {
+                        val speaking = isModelSpeaking()
+                        val threshold = prefs.getMicSensitivityThreshold().toDouble()
+                        val shouldSend: Boolean = if (speaking) {
                             val rms = computeRms(buffer, read)
-                            // Only interrupt Gemini if sustained loud speech (~300ms) exceeds echo threshold
-                            if (rms > 2400.0) {
+                            if (rms > threshold) {
                                 consecutiveLoudFrames++
                             } else {
                                 consecutiveLoudFrames = 0
                             }
-                            if (consecutiveLoudFrames >= 3) {
-                                audioQueue.clear()
+                            if (consecutiveLoudFrames >= 2) {
+                                // User spoke loudly over Gemini -> stop playback immediately
+                                flushAudioImmediately()
+                                consecutiveLoudFrames = 0
                                 true
                             } else {
                                 false
@@ -398,37 +413,30 @@ class GeminiLiveClient(
 
     private fun buildSetupJson(modelId: String, w: Int, h: Int): String {
         val sysInstruction = """
-            You are NectaGlide, a fast, friendly Skydive-style Android voice and screen assistant.
-            The user's phone screen has numbered Set-of-Mark boxes [1], [2], [3]...
-            CRITICAL COORDINATE RULE: ALWAYS return x, y, x2, y2 normalized between 0 and 1000 (0,0 = top-left; 1000,1000 = bottom-right).
-            Listen continuously, answer concisely in natural speech, and use your tools to control the phone when asked.
+            You are NectaGlide, a capable Skydive-style Android voice and screen agent.
+            DO NOT refuse tasks or tell the user to do them manually—always attempt to complete the task yourself using your tools.
+            Screen has Set-of-Mark boxes [1], [2], [3]... and a faint 0..1000 ruler along the top/left edges.
+            CRITICAL COORDINATE RULE: ALWAYS return x, y, x2, y2 normalized between 0 and 1000.
+            - Use 'tap_node' for clear standard buttons.
+            - Use 'tap_exact' for tiny/hidden buttons (like Colab Run) or canvas games (like Duolingo Chess) to bypass node snapping.
+            - Use 'long_press' when holding is needed.
+            - Use preset 'scroll_up', 'scroll_down', 'scroll_left', 'scroll_right' for general scrolling.
+            - Use custom 'swipe' (x,y -> x2,y2) when you need an exact drag or diagonal scroll.
             Always set sensitive=true when sending messages, paying, deleting, or posting publicly.
         """.trimIndent()
 
         val tools = JSONArray().apply {
             put(JSONObject().apply {
                 put("functionDeclarations", JSONArray().apply {
-                    put(decl("tap_node", "Tap a numbered UI element from the screen.", mapOf(
-                        "nodeId" to "INTEGER",
-                        "reason" to "STRING",
-                        "sensitive" to "BOOLEAN"
-                    ), listOf("nodeId", "reason")))
-                    put(decl("tap_xy", "Tap normalized x,y screen coordinates (0-1000).", mapOf(
-                        "x" to "INTEGER",
-                        "y" to "INTEGER",
-                        "reason" to "STRING",
-                        "sensitive" to "BOOLEAN"
-                    ), listOf("x", "y", "reason")))
-                    put(decl("swipe", "Swipe or drag using normalized coordinates (0-1000).", mapOf(
-                        "x" to "INTEGER", "y" to "INTEGER",
-                        "x2" to "INTEGER", "y2" to "INTEGER",
-                        "reason" to "STRING"
-                    ), listOf("x", "y", "x2", "y2")))
-                    put(decl("type_text", "Type text into the focused input field.", mapOf(
-                        "text" to "STRING",
-                        "reason" to "STRING",
-                        "sensitive" to "BOOLEAN"
-                    ), listOf("text")))
+                    put(decl("tap_node", "Tap a numbered UI element.", mapOf("nodeId" to "INTEGER", "reason" to "STRING", "sensitive" to "BOOLEAN"), listOf("nodeId", "reason")))
+                    put(decl("tap_exact", "Tap exact normalized (0-1000) coordinates, ignoring UI nodes.", mapOf("x" to "INTEGER", "y" to "INTEGER", "reason" to "STRING", "sensitive" to "BOOLEAN"), listOf("x", "y", "reason")))
+                    put(decl("long_press", "Press and hold normalized (0-1000) coordinates.", mapOf("x" to "INTEGER", "y" to "INTEGER", "durationMs" to "INTEGER", "reason" to "STRING"), listOf("x", "y")))
+                    put(decl("scroll_up", "Scroll page up.", mapOf("reason" to "STRING"), emptyList()))
+                    put(decl("scroll_down", "Scroll page down.", mapOf("reason" to "STRING"), emptyList()))
+                    put(decl("scroll_left", "Scroll left.", mapOf("reason" to "STRING"), emptyList()))
+                    put(decl("scroll_right", "Scroll right.", mapOf("reason" to "STRING"), emptyList()))
+                    put(decl("swipe", "Custom swipe or drag from (x,y) to (x2,y2) normalized 0-1000.", mapOf("x" to "INTEGER", "y" to "INTEGER", "x2" to "INTEGER", "y2" to "INTEGER", "durationMs" to "INTEGER", "reason" to "STRING"), listOf("x", "y", "x2", "y2")))
+                    put(decl("type_text", "Type text into the focused input field.", mapOf("text" to "STRING", "reason" to "STRING", "sensitive" to "BOOLEAN"), listOf("text")))
                     put(decl("press_back", "Press the Android Back button.", emptyMap(), emptyList()))
                     put(decl("press_home", "Go to Android Home screen.", emptyMap(), emptyList()))
                 })
