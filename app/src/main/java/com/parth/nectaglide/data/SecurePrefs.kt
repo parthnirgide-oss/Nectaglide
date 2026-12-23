@@ -22,6 +22,7 @@ class SecurePrefs(context: Context) {
         private const val KEY_ALIAS = "nectaglide_master_key"
         private const val KEY_API_ENC = "api_key_enc"
         private const val KEY_API_IV = "api_key_iv"
+        private const val KEY_ONBOARDING_COMPLETE = "onboarding_complete"
         private const val KEY_AUTO_ROUTER = "auto_router"
         private const val KEY_MANUAL_REST = "manual_rest_model"
         private const val KEY_MANUAL_LIVE = "manual_live_model"
@@ -31,7 +32,6 @@ class SecurePrefs(context: Context) {
         private const val KEY_VOICE_FEEDBACK = "voice_feedback"
         private const val KEY_BLOCKLIST_CSV = "blocklist_csv"
 
-        // Empty by default so user has full control (no forced Settings block)
         private val DEFAULT_BLOCKLIST = emptySet<String>()
     }
 
@@ -52,6 +52,8 @@ class SecurePrefs(context: Context) {
         keyGen.init(spec)
         return keyGen.generateKey()
     }
+
+    fun setApiKey(rawKey: String) = saveApiKey(rawKey)
 
     fun saveApiKey(rawKey: String) {
         val clean = rawKey.trim()
@@ -82,8 +84,13 @@ class SecurePrefs(context: Context) {
         }.getOrDefault("")
     }
 
-    fun isAutoRouter(): Boolean = prefs.getBoolean(KEY_AUTO_ROUTER, true)
-    fun setAutoRouter(v: Boolean) = prefs.edit().putBoolean(KEY_AUTO_ROUTER, v).apply()
+    fun isOnboardingComplete(): Boolean = prefs.getBoolean(KEY_ONBOARDING_COMPLETE, false)
+    fun setOnboardingComplete(v: Boolean) = prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETE, v).apply()
+
+    fun isAutoRouterEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_ROUTER, true)
+    fun setAutoRouterEnabled(v: Boolean) = prefs.edit().putBoolean(KEY_AUTO_ROUTER, v).apply()
+    fun isAutoRouter(): Boolean = isAutoRouterEnabled()
+    fun setAutoRouter(v: Boolean) = setAutoRouterEnabled(v)
 
     fun getManualRestModel(): String = prefs.getString(KEY_MANUAL_REST, "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite"
     fun setManualRestModel(id: String) = prefs.edit().putString(KEY_MANUAL_REST, id).apply()
@@ -106,7 +113,6 @@ class SecurePrefs(context: Context) {
     fun isVoiceFeedbackEnabled(): Boolean = prefs.getBoolean(KEY_VOICE_FEEDBACK, true)
     fun setVoiceFeedbackEnabled(v: Boolean) = prefs.edit().putBoolean(KEY_VOICE_FEEDBACK, v).apply()
 
-    // Stored as CSV string so emptying the list always persists cleanly across restarts
     fun getBlocklist(): Set<String> {
         if (!prefs.contains(KEY_BLOCKLIST_CSV)) return DEFAULT_BLOCKLIST
         val csv = prefs.getString(KEY_BLOCKLIST_CSV, "").orEmpty()
@@ -121,7 +127,7 @@ class SecurePrefs(context: Context) {
 
     fun exportSettingsJson(): String {
         val obj = JSONObject().apply {
-            put("autoRouter", isAutoRouter())
+            put("autoRouter", isAutoRouterEnabled())
             put("manualRestModel", getManualRestModel())
             put("manualLiveModel", getManualLiveModel())
             put("cursorStyle", getCursorStyle().name)
@@ -131,5 +137,28 @@ class SecurePrefs(context: Context) {
             put("blocklist", JSONArray(getBlocklist().toList()))
         }
         return obj.toString(2)
+    }
+
+    fun importSettingsJson(json: String): Boolean {
+        return runCatching {
+            val obj = JSONObject(json)
+            if (obj.has("autoRouter")) setAutoRouterEnabled(obj.getBoolean("autoRouter"))
+            if (obj.has("manualRestModel")) setManualRestModel(obj.getString("manualRestModel"))
+            if (obj.has("manualLiveModel")) setManualLiveModel(obj.getString("manualLiveModel"))
+            if (obj.has("cursorStyle")) {
+                runCatching { CursorStyle.valueOf(obj.getString("cursorStyle")) }
+                    .onSuccess { setCursorStyle(it) }
+            }
+            if (obj.has("cursorTrail")) setCursorTrailEnabled(obj.getBoolean("cursorTrail"))
+            if (obj.has("sensitiveConfirm")) setSensitiveConfirmEnabled(obj.getBoolean("sensitiveConfirm"))
+            if (obj.has("voiceFeedback")) setVoiceFeedbackEnabled(obj.getBoolean("voiceFeedback"))
+            if (obj.has("blocklist")) {
+                val arr = obj.getJSONArray("blocklist")
+                val set = mutableSetOf<String>()
+                for (i in 0 until arr.length()) set.add(arr.getString(i))
+                setBlocklist(set)
+            }
+            true
+        }.getOrDefault(false)
     }
 }
