@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.service.voice.VoiceInteractionService
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
+import android.speech.RecognitionService
 import android.widget.Toast
 import com.parth.nectaglide.MainActivity
 import com.parth.nectaglide.core.AgentEngine
@@ -19,18 +20,26 @@ class NectaGlideVoiceSessionService : VoiceInteractionSessionService() {
     }
 }
 
+class NectaGlideRecognitionService : RecognitionService() {
+    override fun onStartListening(recognizerIntent: Intent?, listener: Callback?) {}
+    override fun onCancel(listener: Callback?) {}
+    override fun onStopListening(listener: Callback?) {}
+}
+
 class NectaGlideVoiceSession(context: Context) : VoiceInteractionSession(context) {
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
 
         val engine = AgentEngine.getInstance(context)
         if (ScreenCaptureService.isRunningFlow.value) {
-            // MediaProjection already active: launch Skydive Live immediately
             engine.startSkydiveLive()
             finish()
         } else {
-            // Screen Capture not started yet: open NectaGlide so user can tap "Start" once
-            Toast.makeText(context, "Grant Screen Capture once to start Skydive Live", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                context,
+                "Grant Screen Capture once to start Skydive Live",
+                Toast.LENGTH_SHORT
+            ).show()
             val launchIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra("auto_start_skydive", true)
@@ -40,3 +49,4 @@ class NectaGlideVoiceSession(context: Context) : VoiceInteractionSession(context
         }
     }
 }
+
