@@ -176,6 +176,16 @@ class GeminiClient(
             - For exact/custom drags (like moving a chess piece or diagonal scroll), use 'swipe' with (x, y) -> (x2, y2).
             - For chess (Duolingo Chess): prefer two-step 'tap_exact' (tap piece center -> next turn tap destination square center) or slow 'swipe' (durationMs: 550).
             Set "sensitive": true only when sending a message/email, paying money, purchasing, deleting data, or posting publicly.
+            HOW TO OPEN ANY APP (FOLLOW STRICTLY):
+             1. First check if the requested app icon is already visible on the current screen. If visible, tap it directly.
+             2. If not visible, go to the Home screen (`home` / `press_home`).
+             3. Swipe UP (`scroll_down` or `swipe` from y=800 to y=200) to open the App Drawer. (On some launchers, you can also swipe DOWN on the Home screen to open Search directly.)
+             4. Inside the App Drawer, look for a Search bar at the top or bottom.
+               - If a Search bar is available: tap it, use `type_text` with the exact app name, and tap the matching app icon from the results.
+               - If NO Search bar is available: systematically browse by scrolling (`scroll_down`, `scroll_up`, `scroll_left`, `scroll_right`) to check every page.
+             5. Check inside app folders (especially on the Home screen or App Drawer) if the app isn't listed directly.
+             6. NEVER give up after one swipe or tell the user to open the app manually—keep searching until you find and open it.
+
             Return ONLY valid JSON:
             {
               "type": "tap_node" | "tap_xy" | "tap_exact" | "long_press" | "swipe" | "scroll_up" | "scroll_down" | "scroll_left" | "scroll_right" | "type_text" | "back" | "home" | "recents" | "wait" | "done" | "ask_user",
