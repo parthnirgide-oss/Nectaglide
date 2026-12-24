@@ -74,5 +74,14 @@ Because NectaGlide is a powerful, open-source beta tool with deep OS permissions
 **Built by Parth Nirgide & Gemini**
 * Portfolio: [basicportfolio1parthnirgide.netlify.app](https://basicportfolio1parthnirgide.netlify.app/)
 * Contact: [contactmeparthnirgide.netlify.app](https://contactmeparthnirgide.netlify.app/)
+---
+
+## Free Student Resources (No Credit Card Required)
+
+If you are a student or beginner building projects like this, check out these free Microsoft tools and learning resources:
+
+- **[Azure for Students ($100 Free Credit)](https://azure.microsoft.com/free/students?wt.mc_id=studentamb_689561)** — Free cloud hosting, databases, and AI tools without needing a credit card.
+- **[Free Microsoft Applied Skills Credentials](https://learn.microsoft.com/credentials/browse/?credential_types=applied%20skills&wt.mc_id=studentamb_689561)** — Earn verified, project-based credentials directly from Microsoft.
+- **[VS Code C & C++ Setup Guide](https://code.visualstudio.com/docs/languages/cpp?wt.mc_id=studentamb_689561)** — Official step-by-step documentation to configure your coding environment.
 
 This project is open source and licensed under the **MIT License**. See the `LICENSE` file in this repository for full terms.
