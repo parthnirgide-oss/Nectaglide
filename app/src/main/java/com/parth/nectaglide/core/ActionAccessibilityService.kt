@@ -57,19 +57,22 @@ class ActionAccessibilityService : AccessibilityService() {
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 lastUiChangeMs.set(System.currentTimeMillis())
+                userTapCounter.incrementAndGet()
                 val pkg = event.packageName?.toString().orEmpty()
                 if (pkg.isNotBlank() && pkg != currentForegroundPackage) {
                     currentForegroundPackage = pkg
                     onForegroundPackageChanged?.invoke(pkg)
                 }
             }
-            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
-            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                lastUiChangeMs.set(System.currentTimeMillis())
-            }
-            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+            AccessibilityEvent.TYPE_VIEW_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_LONG_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_VIEW_SELECTED -> {
                 lastUiChangeMs.set(System.currentTimeMillis())
                 userTapCounter.incrementAndGet()
+            }
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                lastUiChangeMs.set(System.currentTimeMillis())
             }
         }
     }
